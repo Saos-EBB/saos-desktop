@@ -11,7 +11,7 @@ wahl=0
 
 info() {   # kurzer Stand je Kachel, schnell (läuft bei jedem Neuzeichnen)
   case "$1" in
-    NET) LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1=="yes"{print $2; f=1} END{if(!f) print "nicht verbunden"}' ;;
+    NET) LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi list --rescan no 2>/dev/null | awk -F: '$1=="yes"{print $2; f=1} END{if(!f) print "nicht verbunden"}' ;;
     BT)  if bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
            n=$(bluetoothctl devices Connected 2>/dev/null | cut -d' ' -f3- | paste -sd, -)
            echo "${n:-an}"
@@ -23,43 +23,65 @@ info() {   # kurzer Stand je Kachel, schnell (läuft bei jedem Neuzeichnen)
 }
 
 FLAECHE=$'\e[48;2;20;20;24m'   # Token fläche #141418 als Hintergrund
-OBEN=2                           # Zeilen vor dem ersten Knopf (Kopf + Leerzeile)
+OBEN=2                           # Zeilen vor dem ersten Eintrag (Kopf + obere Linie)
+oben_ab=0                        # erster sichtbarer Eintrag (Scrollen)
 
-# knopf <index>: Kasten über die ganze Breite, links "N  NAME", rechts der Stand
-knopf() {
-  local i=$1 w rahmen hg name rest st
-  w=$(( $(tput cols) - 2 ))
+# Fenstergröße: Auswahl kompakt, darunter die alte Kachelgröße (wie die Fensterregeln)
+fenster() { hyprctl clients -j | jq -r --argjson p "${KITTY_PID:-0}" '.[] | select(.pid == $p) | .address' | head -1; }
+groesse() {   # groesse <breite> <höhe>: rechts oben unter der Leiste
+  local a mw; a=$(fenster); [ -n "$a" ] || return 0
+  mw=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | (.width / .scale | floor)')
+  hyprctl dispatch "hl.dsp.window.resize({ x = $1, y = $2, relative = false, window = \"address:$a\" })" >/dev/null
+  hyprctl dispatch "hl.dsp.window.move({ x = $(( mw - $1 )), y = 28, relative = false, window = \"address:$a\" })" >/dev/null
+}
+AUSWAHL=(420 270)
+kachel_groesse() { [ "$1" = VOL ] && echo "520 300" || echo "520 480"; }
+
+sichtbar() { local n=$(( ($(tput lines) - OBEN - 2) / 2 )); (( n < 1 )) && n=1; echo "$n"; }
+
+# zeile_eintrag <index> <breite>: "│ N  NAME ……… Stand │", gewählt blau auf Fläche
+zeile_eintrag() {
+  local i=$1 w=$2 name st rest hg=""
   name="$((i + 1))  ${NAMEN[$i]}"
   st=$(info "${NAMEN[$i]}")
   (( ${#st} > w - ${#name} - 4 )) && st="${st:0:$(( w - ${#name} - 5 ))}…"
   rest=$(( w - 2 - ${#name} - ${#st} ))
-  if [ "$i" -eq "$wahl" ]; then rahmen=$LILA; hg=$FLAECHE; name="$FETT$LILA$name"
-  else rahmen=$TINTE; hg=""; name="$FETT$TEXT$name"; fi
-  printf '%s┌%s┐%s\n' "$rahmen" "$(printf '─%.0s' $(seq 1 "$w"))" "$AUS"
-  printf '%s│%s %s%s%*s%s%s %s│%s\n' "$rahmen" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS$rahmen" "$AUS"
-  printf '%s└%s┘%s\n' "$rahmen" "$(printf '─%.0s' $(seq 1 "$w"))" "$AUS"
+  if [ "$i" -eq "$wahl" ]; then hg=$FLAECHE; name="$FETT$LILA$name"; else name="$TEXT$name"; fi
+  printf '%s│%s %s%s%*s%s%s %s│%s\n' "$TINTE" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS$TINTE" "$AUS"
 }
 
 anzeigen() {
-  local i
+  local i n w strich ende
+  w=$(( $(tput cols) - 2 )); n=$(sichtbar)
+  (( wahl < oben_ab )) && oben_ab=$wahl
+  (( wahl >= oben_ab + n )) && oben_ab=$(( wahl - n + 1 ))
+  ende=$(( oben_ab + n )); (( ende > ${#NAMEN[@]} )) && ende=${#NAMEN[@]}
+  strich=$(printf '─%.0s' $(seq 1 "$w"))
   {
-    kopf "SYSTEM" "Auswahl"
-    echo
-    for i in "${!NAMEN[@]}"; do knopf "$i"; done
-    fuss "[1-4/enter/klick] öffnen [↑↓] wählen [q] zu"
+    BREITE=$(( w + 2 )) kopf "SYSTEM" "$(( wahl + 1 ))/${#NAMEN[@]}"
+    printf '%s┌%s┐%s\n' "$TINTE" "$( (( oben_ab > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")" "$AUS"
+    for (( i = oben_ab; i < ende; i++ )); do
+      zeile_eintrag "$i" "$w"
+      if (( i < ende - 1 )); then printf '%s├%s┤%s\n' "$TINTE" "$strich" "$AUS"
+      else printf '%s└%s┘%s\n' "$TINTE" "$( (( ende < ${#NAMEN[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")" "$AUS"; fi
+    done
+    printf '%s%s%s' "$GRAU" "[1-${#NAMEN[@]}/enter/klick] öffnen [↑↓] wählen [q] zu" "$AUS"
   } | zeichnen
 }
 
 oeffnen() {
   printf '\e[H\e[J'
+  groesse $(kachel_groesse "${NAMEN[$1]}")
   "$HOME/.local/bin/${PROGS[$1]}"   # echte Kachel; q dort → zurück hierher
   kachel_start
+  groesse "${AUSWAHL[@]}"
 }
 
 maus_an()  { printf '\e[?1000h\e[?1006h'; }
 maus_aus() { printf '\e[?1000l\e[?1006l'; }
 
 kachel_start; maus_an
+trap anzeigen WINCH   # Fenstergröße geändert (Regel, groesse) → sofort neu zeichnen
 trap 'maus_aus; printf "\e[?25h"; stty echo 2>/dev/null' EXIT
 while true; do
   anzeigen
@@ -71,9 +93,11 @@ while true; do
       '[B') wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
       '[<') IFS= read -rsd 'M' -t 0.1 maus || { IFS= read -rsd 'm' -t 0.1 _ ; continue; }
             IFS=';' read -r knopfnr x y <<< "$maus"
-            if [ "$knopfnr" = 0 ]; then
-              i=$(( (y - 1 - OBEN) / 3 ))
-              (( y - 1 >= OBEN && i >= 0 && i < ${#NAMEN[@]} )) && { wahl=$i; maus_aus; oeffnen "$wahl"; maus_an; }
+            if [ "$knopfnr" = 64 ]; then wahl=$(( wahl > 0 ? wahl - 1 : 0 ))
+            elif [ "$knopfnr" = 65 ]; then wahl=$(( wahl < ${#NAMEN[@]} - 1 ? wahl + 1 : wahl ))
+            elif [ "$knopfnr" = 0 ]; then
+              i=$(( oben_ab + (y - 1 - OBEN) / 2 ))
+              (( y - 1 >= OBEN && i >= oben_ab && i < ${#NAMEN[@]} )) && { wahl=$i; maus_aus; oeffnen "$wahl"; maus_an; }
             fi ;;
     esac
     continue
@@ -82,7 +106,7 @@ while true; do
     q) exit 0 ;;
     j) wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
     k) wahl=$(( (wahl + ${#NAMEN[@]} - 1) % ${#NAMEN[@]} )) ;;
-    [1-4]) wahl=$(( taste - 1 )); maus_aus; oeffnen "$wahl"; maus_an ;;
+    [1-9]) (( taste <= ${#NAMEN[@]} )) && { wahl=$(( taste - 1 )); maus_aus; oeffnen "$wahl"; maus_an; } ;;
     '') maus_aus; oeffnen "$wahl"; maus_an ;;
   esac
 done

@@ -479,6 +479,13 @@ hl.window_rule({
     match = { class = "^saos-tile$", title = "^VOL$" },
     size  = { 520, 300 },
 })
+-- Auswahlkachel SYSTEM (Meta+#): kompakt; beim Öffnen eines Eintrags setzt saos-sammel-tile
+-- die Größe selbst auf die der alten Kachel und danach zurück
+hl.window_rule({
+    name  = "saos-tile-system",
+    match = { class = "^saos-tile$", title = "^SYSTEM$" },
+    size  = { 420, 270 },
+})
 hl.window_rule({
     name  = "saos-tile-sk3",
     match = { class = "^saos-tile$", title = "^SK3$" },
