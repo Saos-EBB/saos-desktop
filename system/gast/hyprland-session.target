@@ -1,0 +1,6 @@
+# Wie beim Haupt-User: zieht graphical-session.target mit (Portal für Brave-Dateidialoge).
+[Unit]
+Description=Hyprland-Sitzung
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
