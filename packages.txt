@@ -1,0 +1,80 @@
+# packages.txt – alles, was auf <host> kommt
+# Format: paket   # Quelle | warum
+# [PRÜFEN] = Name/Quelle unter Fedora 45 nicht verifiziert -> Claude Code checkt mit `dnf info`
+# [ENTSCHEIDEN] = Saos muss noch wählen
+
+## --- System-Basis -------------------------------------------------
+NetworkManager            # fedora | Netzwerk/WLAN
+NetworkManager-wifi       # fedora | WLAN-Support [PRÜFEN: ob in Minimal schon drin]
+bluez                     # fedora | Bluetooth
+pipewire                  # fedora | Audio
+wireplumber               # fedora | Audio-Session, liefert `wpctl` (Lautstärke-Binds)
+pipewire-pulseaudio       # fedora | Kompatibilität für Apps, die Pulse erwarten
+linux-firmware            # fedora | WLAN/BT/GPU-Firmware ThinkPad
+mesa-dri-drivers          # fedora | AMD-iGPU-Treiber
+mesa-vulkan-drivers       # fedora | Vulkan (Spiele/Hyprland)
+power-profiles-daemon     # fedora | Akku/Leistungsprofile Laptop [PRÜFEN: vs. tuned-ppd in F45]
+snapper                   # fedora | btrfs-Snapshots vor jeder Phase
+btrfs-progs               # fedora | btrfs-Werkzeuge
+dnf5-plugins              # fedora | versionlock für Hyprland [PRÜFEN: Paketname]
+xdg-utils                 # fedora | xdg-open -> Emacs öffnet Links im Browser
+stow                      # fedora | Dotfiles verlinken
+
+## --- Fremdquellen (jede in docs/decisions.md begründen) ----------
+# RPM Fusion free + nonfree  | Codecs (H.264/HEVC/AAC) + Steam
+# danach: dnf swap ffmpeg-free ffmpeg --allowerasing
+# COPR Hyprland, Brave-Repo, mise-Quelle [PRÜFEN]
+
+## --- Desktop ------------------------------------------------------
+hyprland                  # COPR [PRÜFEN: welches] | Compositor, Version gepinnt
+xdg-desktop-portal-hyprland # COPR | Bildschirm teilen, Dateidialoge
+hyprlock                  # COPR/fedora [PRÜFEN] | Sperrbildschirm
+hypridle                  # COPR/fedora [PRÜFEN] | automatisch sperren
+hyprpolkitagent           # COPR [PRÜFEN] | Passwortabfrage für GUI-Programme
+quickshell                # COPR [PRÜFEN] | deine Tiles/Leiste
+sddm                      # fedora | Login + eigenes QML-Theme
+wl-clipboard              # fedora | Zwischenablage (Wayland)
+grim                      # fedora | Screenshot
+slurp                     # fedora | Bereich für Screenshot wählen
+brightnessctl             # fedora | Bildschirmhelligkeit per Taste
+jetbrains-mono-fonts      # fedora | Schrift für Emacs/Terminal [PRÜFEN: Name]
+# + alles, was saos-desktop / hyperland-tiles- brauchen -> Claude Code liest die Repos aus
+
+## --- Apps ---------------------------------------------------------
+brave-browser             # Brave-RPM-Repo | Browser für beide User
+emacs                     # fedora | Editor + Dired als Dateimanager
+kitty                     # fedora | EINZIGES Terminal; `kitten panel` trägt Visualizer + Hintergrund-Animationen (foot dafür nicht geeignet)
+mc                        # fedora | Dateimanager im Terminal (Midnight Commander)
+mpv                       # RPM Fusion/fedora [PRÜFEN] | Video + Audio, Standard-App via mimeapps.list
+imv                       # fedora [PRÜFEN] | Bildbetrachter, Standard-App via mimeapps.list
+chafa                     # fedora | Bild-Vorschau im Terminal, optional in mc einbinden
+keepassxc                 # fedora | Passwörter als .kdbx-Datei, Brave-Integration
+steam                     # RPM Fusion nonfree | Games (nur User USER)
+# Battle.net              [PRÜFEN: Lutris oder Bottles, einfachste Variante]
+
+## --- Hintergrund + Visualizer -------------------------------------
+cava                      # fedora | Musik-Visualizer (Fedora-Build: input pulse, nicht pipewire)
+socat                     # fedora | Hyprland-Event-Socket lesen (Pause bei Vollbild)
+jq                        # fedora | hyprctl -j auswerten
+python3                   # fedora | Animations-Skripte
+google-noto-sans-runic-fonts   # fedora [PRÜFEN: Name] | Runen-Regen
+google-noto-sans-ogham-fonts   # fedora [PRÜFEN: Name] | Ogham-Regen (keltisch)
+google-noto-sans-cjk-fonts     # fedora [PRÜFEN: Name] | Kanji-Regen
+
+## --- Dev ----------------------------------------------------------
+git                       # fedora
+openssh-clients           # fedora | GitHub per SSH
+gnupg2                    # fedora | Commit-Signatur
+podman                    # fedora | Container, rootless
+podman-compose            # fedora | Compose-Files
+# mise                    -> installiert bootstrap.sh über den offiziellen Installer (~/.local/bin/mise)
+# per mise: node (LTS)
+# per npm (über mise-Node): typescript typescript-language-server vscode-langservers-extracted
+# Claude Code             [PRÜFEN: offizieller Installer]
+# llama.cpp / Ollama      [PRÜFEN: Quelle] | Modelle vom USB-Stick
+# PostgreSQL              -> nur als Podman-Container pro Projekt, nichts fest im System
+
+## --- Bewusst NICHT drauf --------------------------------------------
+# Docker, GNOME/KDE, Office, Mail-Client, GUI-Dateimanager, PDF-Viewer, Passwort-Sync
+# PDF                     -> im Browser, kein eigener Viewer
+# Kein Sync: Handy und PC bleiben getrennt
