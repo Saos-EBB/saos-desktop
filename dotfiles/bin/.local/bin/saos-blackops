@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BlackOps (PC) über Wine, immer im Dev-Modus: Konsole (^) frei, Cheats auf F1/F3/F4/F6/F7,
+# BlackOps (PC) über Wine, immer im Dev-Modus mit Controller (-pad, XInput, Werte aus main/pad.cfg): Konsole (^) frei, Cheats auf F1/F3/F4/F6/F7,
 # Maps mit Cheats über die Konsole: "vstr moon", "vstr kino" … (siehe ~/Spiele/BlackOps/run.sh).
 # Läuft es schon: hinspringen. Prefix: ~/Spiele/blackops-prefix.
 set -u
@@ -10,4 +10,4 @@ if [ -n "$a" ]; then
 fi
 mkdir -p "$HOME/.local/state/saos"
 export WINEDEBUG=-all
-exec "$HOME/Spiele/BlackOps/run.sh" -dev >"$HOME/.local/state/saos/blackops.log" 2>&1
+exec "$HOME/Spiele/BlackOps/run.sh" -dev -pad >"$HOME/.local/state/saos/blackops.log" 2>&1
