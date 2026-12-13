@@ -7,7 +7,7 @@ import os, sys, time, select, termios, tty, shutil, socket, platform
 import psutil
 
 def rgb(r, g, b): return f"\x1b[38;2;{r};{g};{b}m"
-LILA, TEXT, GRAU, TINTE = rgb(205, 87, 255), rgb(245, 245, 246), rgb(138, 138, 147), rgb(44, 21, 54)
+LILA, TEXT, GRAU, TINTE = rgb(77, 141, 255), rgb(230, 230, 234), rgb(138, 138, 148), rgb(42, 42, 48)
 FETT, AUS = "\x1b[1m", "\x1b[0m"
 
 LOGO = [  # S für SAOS
@@ -45,14 +45,14 @@ def groesse(b):
 
 def kasten(titel, zeilen, w, info=""):
     innen = w - 2
-    kopf = f"{TINTE}╭─{AUS}{FETT}{LILA}{titel}{AUS}{TINTE}"
+    kopf = f"{TINTE}┌─{AUS}{FETT}{LILA}{titel}{AUS}{TINTE}"
     rest = innen - 1 - sichtbar(titel) - (sichtbar(info) + 2 if info else 0)
     kopf += "─" * max(0, rest)
     if info: kopf += f"{AUS}{GRAU} {info} {TINTE}"
-    out = [kopf + f"╮{AUS}"]
+    out = [kopf + f"┐{AUS}"]
     for z in zeilen:
         out.append(f"{TINTE}│{AUS}" + pad(z, innen) + f"{TINTE}│{AUS}")
-    out.append(f"{TINTE}╰" + "─" * innen + f"╯{AUS}")
+    out.append(f"{TINTE}└" + "─" * innen + f"┘{AUS}")
     return out
 
 def dauer(s):
@@ -105,7 +105,7 @@ def fetch(w):
         l = LOGO[i] if i < len(LOGO) else " " * len(LOGO[0])
         out.append(f" {FETT}{LILA}{l}{AUS}  " + (infos[i] if i < len(infos) else ""))
     out.append(" " + "".join(rgb(*c) + "███" for c in
-               [(8, 7, 10), (44, 21, 54), (138, 138, 147), (205, 87, 255), (245, 245, 246)]) + AUS)
+               [(11, 11, 13), (42, 42, 48), (138, 138, 148), (77, 141, 255), (255, 95, 162), (230, 230, 234)]) + AUS)
     return [z[:999] for z in out]
 
 def cpu_kasten(w, kerne):

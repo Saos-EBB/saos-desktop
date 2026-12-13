@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Sammelkachel (Meta+#, Rechtsklick auf die Leiste): Auswahl der System-Kacheln NET BT VOL BAT.
+# Auswahl startet die echte Kachel (saos-*-tile, alle Funktionen) im selben Fenster;
+# beendet sie sich (q), kommt die Auswahl zurück. In der Auswahl schließt q/Esc das Fenster.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+
+NAMEN=(NET BT VOL BAT)
+PROGS=(saos-net-tile saos-bt-tile saos-vol-tile saos-bat-tile)
+wahl=0
+
+info() {   # kurzer Stand je Kachel, schnell (läuft bei jedem Neuzeichnen)
+  case "$1" in
+    NET) LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1=="yes"{print $2; f=1} END{if(!f) print "nicht verbunden"}' ;;
+    BT)  if bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+           n=$(bluetoothctl devices Connected 2>/dev/null | cut -d' ' -f3- | paste -sd, -)
+           echo "${n:-an}"
+         else echo aus; fi ;;
+    VOL) wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{printf "%d %%%s", $2*100+0.5, ($3=="[MUTED]"?" stumm":"")}' ;;
+    BAT) upower -i "$(upower -e | grep -m1 BAT)" 2>/dev/null \
+           | awk '/percentage/{p=$2} /state/{s=$2} END{printf "%s%s", p, (s=="charging"||s=="fully-charged")?" lädt":""}' ;;
+  esac
+}
+
+anzeigen() {
+  local i pfeil
+  {
+    kopf "SYSTEM" "Auswahl"
+    echo
+    for i in "${!NAMEN[@]}"; do
+      if [ "$i" -eq "$wahl" ]; then pfeil="$LILA$FETT> $((i + 1))  ${NAMEN[$i]}$AUS"; else pfeil="$GRAU  $((i + 1))  $TEXT${NAMEN[$i]}$AUS"; fi
+      printf '%s%*s%s%s\n' "$pfeil" $(( 12 - ${#NAMEN[$i]} )) "" "$GRAU" "$(info "${NAMEN[$i]}")$AUS"
+      echo
+    done
+    fuss "[1-4/enter] öffnen [j/k] wählen [q] zu"
+  } | zeichnen
+}
+
+oeffnen() {
+  printf '\e[H\e[J'
+  "$HOME/.local/bin/${PROGS[$1]}"   # echte Kachel; q dort → zurück hierher
+  kachel_start
+}
+
+kachel_start
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 3 taste || continue
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    j) wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
+    k) wahl=$(( (wahl + ${#NAMEN[@]} - 1) % ${#NAMEN[@]} )) ;;
+    [1-4]) wahl=$(( taste - 1 )); oeffnen "$wahl" ;;
+    '') oeffnen "$wahl" ;;
+  esac
+done

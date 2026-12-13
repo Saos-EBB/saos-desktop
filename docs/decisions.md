@@ -50,6 +50,9 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **Brave dunkel + Theme:** `gsettings … color-scheme prefer-dark` (über xdg-desktop-portal-gtk: Brave und Webseiten mit `prefers-color-scheme` werden dunkel). Theme `system/brave-theme` (Neufärbung des alten saos-desktop/brave-theme auf die Tokens), einmalig von Hand als entpackte Erweiterung laden – Chromium-Builds laden `--load-extension` nicht mehr zuverlässig.
 - **YT-Kachel:** Erweiterung `~/dev/saos-desktop/apps/yt-skin` muss entpackt geladen sein (sonst nur robots.txt). Ihre ID hängt am Pfad: neu `kggppckbieinelbkkijcmcbioimakjpp` (sha256 des Pfads, gegen die alte ID unter /home/OLDUSER geprüft). `dotfiles/brave/…/NativeMessagingHosts/dev.saos.bass.json` zeigt auf `/home/USER/.local/bin/saos-bass-host`.
 
+- **Auswahlkachel statt Quickshell-Sammelkachel (Saos, 13.12.2026):** `saos-sammel-tile` (kitty, wie die alten Kacheln) listet NET BT VOL BAT; Auswahl startet die **originale** Kachel mit allen Funktionen im selben Fenster, q → zurück zur Auswahl. Meta+# und Rechtsklick auf die Leiste. Die Quickshell-Sammelkachel ist entfernt.
+- **Design-Check (Subagent):** Blur kam global aus agent-tile/agents.lua → in hyprland.lua nach dem Laden wieder aus. yt-skin/yt-lokal (saos-desktop, lokaler Commit), saos-sys-tile (Farben, eckige Rahmen), saos-logs-tile, saos-docker auf Tokens. ⚠ in saos-logs-tile bleibt nur als Eingabe-Marker der update.logs-Dateien. **Offen:** agent-tile/local-tile haben ein eigenes Design (Glas, Radius, Schatten, Inter) – Restyle 1–3 h, Saos entscheidet.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |

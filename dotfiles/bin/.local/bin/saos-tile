@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# saos-tile <net|bat|vol|bt|sk3|ports|kbd|sys|docker> – Klick auf NET/BAT/VOL/BT in Waybar.
+# saos-tile <sammel|net|bat|vol|bt|sk3|ports|kbd|sys|docker> – Leiste (Quickshell), Tasten, Ring.
 # Kachel offen → schließen. Sonst andere Kachel schließen und diese öffnen.
 # Die Kacheln sind kitty-Fenster (Klasse saos-tile); Lage/Größe: Fensterregel in hyprland.lua.
 set -u
 case "${1:-}" in
+  sammel) titel=SYSTEM; prog=saos-sammel-tile ;;   # Auswahl NET/BT/VOL/BAT (Meta+#)
   net) titel=NET; prog=saos-net-tile ;;
   bat) titel=BAT; prog=saos-bat-tile ;;
   vol) titel=VOL; prog=saos-vol-tile ;;
@@ -17,7 +18,7 @@ case "${1:-}" in
     exec setsid -f kitty --class saos-sys --title SYS -o confirm_os_window_close=0 \
       "$HOME/.local/bin/saos-sys-tile" >/dev/null 2>&1 ;;
   docker) exec "$HOME/.local/bin/saos-docker" ;;  # eigenes Float-Fenster, keine Leisten-Kachel
-  *) echo "Nutzung: saos-tile <net|bat|vol|bt|sk3|ports|kbd|sys|docker>" >&2; exit 1 ;;
+  *) echo "Nutzung: saos-tile <sammel|net|bat|vol|bt|sk3|ports|kbd|sys|docker>" >&2; exit 1 ;;
 esac
 
 offen=$(hyprctl clients -j | jq -r '.[] | select(.class == "saos-tile") | "\(.title) \(.pid)"')

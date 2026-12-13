@@ -4,7 +4,7 @@ import QtQuick
 
 // Leiste oben, eine je Monitor. Nur Text, keine Icons.
 // Links: Arbeitsflächen · Mitte: Uhr · Rechts: TIMER VOL BT NET BAT
-// Klick auf VOL/BT/NET/BAT = Einzelkachel, Rechtsklick = Sammelkachel (auch Meta+V).
+// Klick auf VOL/BT/NET/BAT = Einzelkachel, Rechtsklick = Auswahlkachel SYSTEM (auch Meta+#).
 PanelWindow {
     id: leiste
     required property var modelData

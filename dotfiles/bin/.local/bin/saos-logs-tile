@@ -303,7 +303,7 @@ def load_tec():
             it.report = rel
             it.state, it.fixed = "open", ""
             if urgent:
-                it.rank, it.mark, it.label = 0, "orange", "⚠ jetzt"
+                it.rank, it.mark, it.label = 0, "orange", "! jetzt"
             elif kind_ == "jetzt":
                 it.rank, it.mark, it.label = 1, "lila", "jetzt"
             else:
@@ -500,7 +500,7 @@ def clip(s, w):
 
 COLORS = {  # SAOS-Tokens + Stufenfarben
     "bg": "0b0b0d", "text": "e6e6ea", "muted": "8a8a94", "lila": "4d8dff", "ink": "2a2a30",
-    "red": "ff4d6d", "orange": "ff9f43", "yellow": "f5d547", "grey": "8a8a94", "sel": "1a0f20",
+    "red": "ff4d6d", "orange": "ff9f43", "yellow": "f5d547", "grey": "8a8a94", "sel": "141418",
 }
 PAIRS = {}
 
@@ -508,8 +508,8 @@ PAIRS = {}
 def init_colors():
     curses.start_color()
     curses.use_default_colors()
-    fallback = {"bg": -1, "text": 255, "muted": 245, "lila": 171, "ink": 53, "red": 204,
-                "orange": 215, "yellow": 221, "grey": 245, "sel": 53}
+    fallback = {"bg": -1, "text": 255, "muted": 245, "lila": 69, "ink": 236, "red": 204,
+                "orange": 215, "yellow": 221, "grey": 245, "sel": 234}
     num = {}
     if curses.can_change_color() and curses.COLORS >= 256:
         for n, (name, hx) in enumerate(COLORS.items()):
@@ -677,7 +677,7 @@ class Tile:
         if self.mode == "sec":
             parts = [("red", "krit", 0), ("orange", "fix da", 1), ("yellow", "beob.", 2)]
             return [(c, f"● {sum(1 for i in open_ if i.rank == r)} {n}") for c, n, r in parts]
-        parts = [("orange", "⚠ jetzt", 0), ("lila", "jetzt", 1), ("grey", "planen", 2), ("grey", "sync", 3)]
+        parts = [("orange", "! jetzt", 0), ("lila", "jetzt", 1), ("grey", "planen", 2), ("grey", "sync", 3)]
         return [(c, f"● {sum(1 for i in open_ if i.rank == r)} {n}") for c, n, r in parts]
 
     def draw(self):

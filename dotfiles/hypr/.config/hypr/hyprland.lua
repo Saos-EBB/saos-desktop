@@ -311,7 +311,7 @@ hl.bind(mod .. " + Delete", bildschirm_aus, { locked = true })
 hl.bind(mod .. " + odiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile bt"))  -- Meta+Ö
 hl.bind(mod .. " + udiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile bat")) -- Meta+Ü
 hl.bind(mod .. " + adiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile net")) -- Meta+Ä
-hl.bind(mod .. " + numbersign",  hl.dsp.exec_cmd("qs ipc call sammel toggle"))  -- Meta+#: Sammelkachel NET/BT/VOL/BAT (VOL-Kachel: Klick auf VOL in der Leiste)
+hl.bind(mod .. " + numbersign",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sammel"))  -- Meta+#: Auswahl NET/BT/VOL/BAT, darunter die echten Kacheln
 hl.bind(mod .. " + dead_circumflex", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile ports")) -- Meta+^: offene Ports
 hl.bind(mod .. " + S",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sys"))   -- Meta+S: Systemmonitor
 hl.bind(mod .. " + X",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs sec"))   -- Meta+X: Security-Punkte (update.logs)
@@ -522,3 +522,5 @@ local function laden(pfad)
 end
 laden(os.getenv("HOME") .. "/dev/agent-tile/hypr/agents.lua")
 laden(os.getenv("HOME") .. "/dev/local-tile/hypr/local.lua")  -- nach agents.lua
+-- agents.lua schaltet Blur global ein; SAOS: kein Blur (Handoff 02b)
+hl.config({ decoration = { blur = { enabled = false } } })
