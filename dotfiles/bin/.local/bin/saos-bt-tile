@@ -54,7 +54,12 @@ umschalten() {   # verbinden, trennen oder (neu) koppeln
     anzeigen "verbinde …"; bluetoothctl connect "$mac" >/dev/null 2>&1 || anzeigen "verbinden fehlgeschlagen"
   else
     anzeigen "kopple …"
-    bluetoothctl pair "$mac" >/dev/null 2>&1 && bluetoothctl trust "$mac" >/dev/null 2>&1 \
+    # Suche läuft beim Koppeln weiter: nach "scan off" wirft BlueZ ungekoppelte Geräte aus dem Cache → "not available"
+    bluetoothctl --timeout 25 scan on >/dev/null 2>&1 & local scan=$!
+    sleep 4
+    bluetoothctl --timeout 20 pair "$mac" 2>&1 | grep -q 'Pairing successful'; local ok=$?
+    kill "$scan" 2>/dev/null; bluetoothctl scan off >/dev/null 2>&1
+    (( ok == 0 )) && bluetoothctl trust "$mac" >/dev/null 2>&1 \
       && bluetoothctl connect "$mac" >/dev/null 2>&1 || { anzeigen "koppeln fehlgeschlagen (gerät im koppelmodus?)"; sleep 2; }
   fi
 }
