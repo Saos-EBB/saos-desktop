@@ -86,7 +86,7 @@ PanelWindow {
         Etikett {
             height: parent.height
             visible: Status.hatAkku
-            text: "BAT " + Status.akkuProzent + (Status.laedt ? "+" : "")
+            text: "BAT " + Status.akkuLeiste + (Status.laedt ? "+" : "")   // relativ zur Ladegrenze
             hervor: !Status.laedt && Status.akkuProzent <= 20
             hervorFarbe: Farben.akzent2
             onLinks: Status.kachel("bat")

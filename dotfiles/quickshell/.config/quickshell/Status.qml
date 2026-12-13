@@ -28,6 +28,16 @@ Singleton {
     readonly property int akkuProzent: Math.round((akku?.percentage ?? 0) * 100)
     readonly property bool laedt: akku?.state === UPowerDeviceState.Charging || akku?.state === UPowerDeviceState.FullyCharged
     readonly property bool hatAkku: akku?.isLaptopBattery ?? false
+    // Ladegrenze (ThinkPad, udev-Regel 75–80 %): die Leiste zeigt die Ladung relativ zur Grenze,
+    // bei erreichter Grenze also 100. Echter Wert steht in der BAT-Kachel.
+    property int ladegrenze: 100
+    readonly property int akkuLeiste: Math.min(100, Math.round(akkuProzent * 100 / Math.max(1, ladegrenze)))
+    Process {
+        id: grenzeLesen
+        command: ["cat", "/sys/class/power_supply/BAT0/charge_control_end_threshold"]
+        stdout: StdioCollector { onStreamFinished: { const g = parseInt(text); if (g > 0) s.ladegrenze = g } }
+    }
+    Timer { interval: 30000; running: true; repeat: true; triggeredOnStart: true; onTriggered: grenzeLesen.running = true }
 
     function dauer(sek) {
         if (!sek || sek <= 0) return ""
