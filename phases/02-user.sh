@@ -1,29 +1,9 @@
 #!/usr/bin/env bash
 # Phase 02, Teil User (läuft als Login-User, von 02-desktop.sh per sudo -u gestartet).
 # Dotfiles per stow verlinken, Graffiti-Schriften holen, Config prüfen. Idempotent.
-set -euo pipefail
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ok()   { printf '\e[32m  ✓ %s\e[0m\n' "$*"; }
-warn() { printf '\e[35m  ! %s\e[0m\n' "$*"; }
-die()  { printf '\e[31m  ✗ %s\e[0m\n' "$*" >&2; exit 1; }
+source "$(dirname "$0")/../lib/user.sh"
 
-PAKETE=(hypr bin kitty cava quickshell systemd)
-heute=$(date +%Y%m%d)
-
-# Alles, was stow ersetzen würde und kein Symlink ins Repo ist, wegsichern
-for p in "${PAKETE[@]}"; do
-  ( cd "$REPO/dotfiles/$p" && find . -type f -o -type l ) | while read -r rel; do
-    ziel="$HOME/${rel#./}"
-    if [ -e "$ziel" ] && [ ! -L "$ziel" ]; then
-      mv "$ziel" "$ziel.bak-$heute"
-      warn "gesichert: ${ziel/#$HOME/~} → .bak-$heute"
-    fi
-  done
-done
-mkdir -p "$HOME/.local/bin" "$HOME/.config"
-stow --no-folding -d "$REPO/dotfiles" -t "$HOME" -R "${PAKETE[@]}"
-ok "stow: ${PAKETE[*]}"
-systemctl --user daemon-reload 2>/dev/null || true
+verlinke hypr bin kitty cava quickshell systemd
 
 # Graffiti-Schriften (Personal Use Only → nie in dieses Repo): nur fonts/ aus SAOS.ME holen
 SAOS="$HOME/dev/SAOS.ME"

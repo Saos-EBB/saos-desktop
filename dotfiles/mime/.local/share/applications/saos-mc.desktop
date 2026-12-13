@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=mc
+Comment=Midnight Commander im kitty-Fenster (Ordner öffnen)
+Exec=kitty --class saos-mc mc %f
+Terminal=false
+MimeType=inode/directory;
+NoDisplay=true

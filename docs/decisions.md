@@ -37,6 +37,11 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **Phase 04 – Gast ohne Passwort, sicherste Variante:** Fedora hat in `system-auth`/`password-auth` überall `pam_unix nullok` – ein leeres Passwort würde also auch Konsole und `su` öffnen. Deshalb: Passwort von `gast` **gesperrt** (`passwd -l`), und nur `/etc/pam.d/sddm` bekommt vor `password-auth` die Regel `auth sufficient pam_succeed_if.so user = gast`. Ergebnis: Gast kommt nur über den SDDM-Login rein, nicht über TTY, su oder SSH (sshd: PermitEmptyPasswords ohnehin aus). Backup `/etc/pam.d/sddm.bak-*`.
 - **Gast-Config** `/home/gast/.config/hypr/hyprland.lua`: root-eigen, 644, Ordner und Datei `chattr +i` (sonst könnte der Gast als Besitzer von `~/.config` den Ordner umbenennen). Nur Brave im Vollbild (startet nach Schließen neu), Lautstärke, Medientasten, Meta+Shift+Esc = Abmelden (→ SDDM). Kein hypridle (Sperren ohne Passwort sinnlos).
 
+- **Phase 05 – Dev:** Emacs-Config aus `emacs-config.zip` unverändert nach `dotfiles/emacs` (stow → `~/.config/emacs`). Tree-sitter-Grammatiken für typescript/tsx/html/css/json bringt Fedora als `libtree-sitter-*` mit – das Skript baut nur, was fehlt. `docker`/`docker-compose` als Alias auf podman in `~/.bashrc.d/saos.sh`. Brave-Policies root-eigen unter `/etc/brave/policies/managed/`.
+- **Offen, wartet auf Saos (Stick-Plan):** alter SSH-/GPG-Schlüssel, Claude-Skills/Memory aus dem Backup, `.env`-Dateien, llama.cpp + Modelle (Saos nach dem Setup).
+- **Phase 05b:** mimeapps.list als Dotfile (Video/Audio → mpv, Bilder → imv, PDF/Web → Brave, Ordner → mc in kitty über `saos-mc.desktop`). **chafa-Vorschau in mc weggelassen:** kitty kann kein Sixel, und mc zeichnet seinen Viewer selbst neu – Enter → imv reicht (Handoff: „wenn es hakt: weglassen“).
+- **install.sh** sortiert Phasen mit `LC_ALL=C` (05 vor 05b), `*-user.sh` laufen nur innerhalb ihrer Phase. Phase 02b hat kein eigenes Skript: alles steckt in den Dotfiles aus Phase 02.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
