@@ -69,12 +69,27 @@ anzeigen() {
   } | zeichnen
 }
 
+# warte_groesse <alt>: bis das Terminal eine andere Größe meldet (Fenster fertig umgebaut), max. 1 s
+warte_groesse() { local i; for i in $(seq 1 20); do [ "$(stty size 2>/dev/null)" != "$1" ] && return; sleep 0.05; done; }
+# Tastenreste verwerfen (z. B. "[A", wenn eine Kachel mit Pfeil/Esc beendet wurde)
+leeren() { local x; while IFS= read -rsn1 -t 0.05 x; do :; done; }
+
 oeffnen() {
+  local alt; alt=$(stty size 2>/dev/null)
   printf '\e[H\e[J'
   groesse $(kachel_groesse "${NAMEN[$1]}")
+  warte_groesse "$alt"
+  printf '\e[H\e[J'
+  trap '' WINCH                     # die Unterkachel zeichnet selbst
   "$HOME/.local/bin/${PROGS[$1]}"   # echte Kachel; q dort → zurück hierher
+  trap anzeigen WINCH
   kachel_start
+  alt=$(stty size 2>/dev/null)
+  printf '\e[H\e[J'
   groesse "${AUSWAHL[@]}"
+  warte_groesse "$alt"
+  leeren
+  anzeigen
 }
 
 maus_an()  { printf '\e[?1000h\e[?1006h'; }
