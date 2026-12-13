@@ -63,6 +63,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **Akku schonen (Saos, 13.12.2026):** Leiste zeigt BAT relativ zur Ladegrenze (80 % echt = 100), BAT-Kachel den echten Wert. Ladegrenze 75–80 % per udev-Regel `system/udev/90-saos-akku.rules` (Phase 01). Stand vorher: 203 Zyklen, energy_full 51,5 Wh bei 50,5 Wh Design (≈102 %). Einmal voll laden: end_threshold auf 100 schreiben (bis Neustart).
 
+- **Immer an (Saos, 13.12.2026, wie altes System):** logind-Drop-in `system/logind/10-immer-an.conf` (Deckel, Standby-/Ruhezustand-Tasten, Leerlauf = ignore) + sleep/suspend/hibernate/hybrid-sleep/suspend-then-hibernate.target maskiert (Phase 01). Deckel zu ohne externen Monitor → hyprland.lua macht eDP per dpms dunkel, Deckel auf → wieder an. hypridle sperrt weiterhin nach 10 min (sperren ≠ schlafen).
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |

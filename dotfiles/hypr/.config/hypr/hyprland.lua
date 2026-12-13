@@ -16,8 +16,8 @@ local laptop = {
 }
 hl.monitor(laptop)
 
--- Deckel zu + externer Monitor dran → nur extern. Ohne externen bleibt eDP an
--- (logind suspendiert dann ohnehin; "docked" = ignore, also kein Suspend mit HDMI)
+-- Deckel zu + externer Monitor dran → nur extern. Ohne externen: eDP dunkel (dpms off),
+-- kein Suspend (logind ignoriert den Deckel, siehe system/logind/10-immer-an.conf)
 local function deckel_zu()
     local f = io.open("/proc/acpi/button/lid/LID/state")
     if not f then return false end
@@ -30,10 +30,15 @@ local function extern_dran()
     end
     return false
 end
+-- Deckel zu: mit externem Monitor eDP abschalten; ohne nur den Bildschirm dunkel (dpms),
+-- denn der Laptop geht nie in den Standby (logind: 10-immer-an.conf)
 local function laptop_pruefen(zu)
     if zu == nil then zu = deckel_zu() end
-    local aus = zu and extern_dran()
-    hl.monitor(aus and { output = laptop.output, disabled = true } or laptop)
+    local extern = extern_dran()
+    hl.monitor((zu and extern) and { output = laptop.output, disabled = true } or laptop)
+    if not extern then
+        hl.dispatch(hl.dsp.dpms({ action = zu and "off" or "on" }))
+    end
 end
 hl.bind("switch:on:Lid Switch",  function () laptop_pruefen(true)  end, { locked = true })
 hl.bind("switch:off:Lid Switch", function () laptop_pruefen(false) end, { locked = true })

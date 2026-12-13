@@ -44,6 +44,14 @@ if [ -w /sys/class/power_supply/BAT0/charge_control_end_threshold ]; then
   ok "Akku lädt nur bis $(cat /sys/class/power_supply/BAT0/charge_control_end_threshold) % (ab $(cat /sys/class/power_supply/BAT0/charge_control_start_threshold) % wieder)"
 fi
 
+info "01 – Immer an (kein Standby, auch nicht bei Deckel zu)"
+install -d -m 755 /etc/systemd/logind.conf.d
+install -m 644 "$REPO/system/logind/10-immer-an.conf" /etc/systemd/logind.conf.d/10-immer-an.conf
+systemctl mask --quiet sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+# logind liest die Config bei SIGHUP neu – kein Neustart (der würde die Sitzung beenden)
+systemctl kill -s HUP systemd-logind
+ok "logind ignoriert Deckel/Standby-Tasten, sleep-Targets maskiert"
+
 info "01 – Audio"
 require_pkgs pipewire wireplumber pipewire-pulseaudio
 # User-Units sind per Preset an; laufen erst mit einer Sitzung
