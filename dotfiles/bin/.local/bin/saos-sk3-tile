@@ -3,10 +3,12 @@
 set -u
 . "$HOME/.local/bin/saos-tile-lib"
 kachel_start
-START=/opt/skate3recomp/skate3
+# Native Linux-Version (github.com/mchughalex/skate3recomp), Spielstände in saves/ daneben
+START="$HOME/Spiele/skate3recomp/skate3"
+ISO="$HOME/Spiele/Skate 3 (USA, Europe) (En,Fr,De,Es,It,Nl)/Skate 3 (USA, Europe) (En,Fr,De,Es,It,Nl).iso"
 LOG="${XDG_DATA_HOME:-$HOME/.local/share}/skate3recomp/kachel.log"
 
-laeuft() { pgrep -f 'skate3\.exe' >/dev/null; }
+laeuft() { pgrep -x skate3 >/dev/null; }
 fenster() { hyprctl clients -j | jq -r '[.[] | select(.class | test("skate3"; "i"))][0].address // empty'; }
 
 anzeigen() {
@@ -16,10 +18,10 @@ anzeigen() {
   {
     kopf "SK3" "$an"
     echo
-    zeile "Spiel" "Skate 3 Recomp (Proton)"
+    zeile "Spiel" "Skate 3 Recomp (nativ)"
     zeile "Pfad" "$START"
     if laeuft; then
-      zeile "PID" "$(pgrep -f 'skate3\.exe' | head -1)"
+      zeile "PID" "$(pgrep -x skate3 | head -1)"
     fi
     fuss "$hinweis"
   } | zeichnen
@@ -32,7 +34,8 @@ starten() {
   else
     anzeigen "starte …"
     mkdir -p "$(dirname "$LOG")"
-    setsid -f "$START" >"$LOG" 2>&1
+    # SKATE3_INSTALL_ISO: beim ersten Start entpackt der Installer das ISO von selbst
+    ( cd "$(dirname "$START")" && SKATE3_INSTALL_ISO="$ISO" setsid -f "$START" >"$LOG" 2>&1 )
   fi
   sleep 0.5; exit 0   # Kachel zu, damit das Spiel vorne ist
 }
@@ -43,6 +46,6 @@ while true; do
   case "$taste" in
     q|$'\e') exit 0 ;;
     ''|s) starten ;;
-    x) laeuft && { anzeigen "beende …"; pkill -f 'skate3\.exe'; sleep 1; } ;;
+    x) laeuft && { anzeigen "beende …"; pkill -x skate3; sleep 1; } ;;
   esac
 done

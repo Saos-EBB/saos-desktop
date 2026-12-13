@@ -58,7 +58,8 @@ imv                       # fedora [PRÜFEN] | Bildbetrachter, Standard-App via 
 chafa                     # fedora | Bild-Vorschau im Terminal, optional in mc einbinden
 keepassxc                 # fedora | Passwörter als .kdbx-Datei, Brave-Integration
 steam                     # RPM Fusion nonfree | Games (nur User USER)
-# Battle.net              [PRÜFEN: Lutris oder Bottles, einfachste Variante]
+wine                      # fedora | BlackOps (PC) mit eigenem Prefix ~/Spiele/blackops-prefix
+# Battle.net              -> entfällt (Saos, 13.12.2026)
 
 ## --- Hintergrund + Visualizer -------------------------------------
 cava                      # fedora | Musik-Visualizer (Fedora-Build: input pulse, nicht pipewire)

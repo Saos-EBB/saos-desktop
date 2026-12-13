@@ -45,6 +45,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **Phase 06 – Paketabgleich:** `packages-basis.txt` = was der Installer (Minimal Install, dnf-Transaktion 1) mitbringt, zählt nicht als Abweichung. Später dazugekommen und jetzt in packages.txt: `curl`, `ffmpeg`, `rpmfusion-*-release`. **mplayer entfernt** (per Hand installiert, mpv reicht). Pakete der Keep-Liste werden per `dnf mark user` markiert, damit `autoremove` sie nicht als bloße Abhängigkeit entfernt.
 - **Von den Sticks übernommen (13.12.2026):** `saos-desktop` Commit 06b20b4 aus `nachtrag.tar` (Fast-Forward), Timer-Sounds → `~/.local/share/sounds`, YT-Tracks → `~/Musik/YT`. Offen: Oskalizer (Programm + Sprachmodell), Schlüssel/KeePass/.env, `old-backup-*.7z`, `photo-backup`.
 
+- **Spiele (13.12.2026):** Archive nach `~/Spiele` entpackt (BlackOps + `blackops-prefix`, Skate-3-ISO). **Skate 3 Recomp v2.1.1 nativ für Linux** (github.com/mchughalex/skate3recomp, BSD-3) statt der alten Windows-Version über Proton; liegt in `~/Spiele/skate3recomp` (das Spiel entpackt seine Dateien neben das Programm, deshalb nicht /opt). Spielstand aus dem alten Proton-Prefix nach `saves/` (Portable-Saves laut README). SK3-Kachel startet die native Version, `SKATE3_INSTALL_ISO` zeigt auf das ISO. **wine** in packages.txt für BlackOps.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
