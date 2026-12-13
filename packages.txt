@@ -21,8 +21,9 @@ xdg-utils                 # fedora | xdg-open -> Emacs öffnet Links im Browser
 stow                      # fedora | Dotfiles verlinken
 
 ## --- Fremdquellen (jede in docs/decisions.md begründen) ----------
-# RPM Fusion free + nonfree  | Codecs (H.264/HEVC/AAC) + Steam
-# danach: dnf swap ffmpeg-free ffmpeg --allowerasing
+rpmfusion-free-release    # RPM Fusion | Repo: Codecs (H.264/HEVC/AAC)
+rpmfusion-nonfree-release # RPM Fusion | Repo: Steam
+ffmpeg                    # RPM Fusion | volle Codecs (dnf swap ffmpeg-free ffmpeg --allowerasing)
 # COPR Hyprland, Brave-Repo, mise-Quelle [PRÜFEN]
 
 ## --- Desktop ------------------------------------------------------
@@ -73,6 +74,7 @@ google-noto-sans-cjk-fonts     # fedora [PRÜFEN: Name] | Kanji-Regen
 
 ## --- Dev ----------------------------------------------------------
 git                       # fedora
+curl                      # fedora | Downloads in bootstrap.sh/Skripten
 openssh-clients           # fedora | GitHub per SSH
 gh                        # fedora | GitHub-Login (SSH-Key hochladen), private Repos klonen
 gnupg2                    # fedora | Commit-Signatur

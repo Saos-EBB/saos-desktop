@@ -42,6 +42,9 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **Phase 05b:** mimeapps.list als Dotfile (Video/Audio → mpv, Bilder → imv, PDF/Web → Brave, Ordner → mc in kitty über `saos-mc.desktop`). **chafa-Vorschau in mc weggelassen:** kitty kann kein Sixel, und mc zeichnet seinen Viewer selbst neu – Enter → imv reicht (Handoff: „wenn es hakt: weglassen“).
 - **install.sh** sortiert Phasen mit `LC_ALL=C` (05 vor 05b), `*-user.sh` laufen nur innerhalb ihrer Phase. Phase 02b hat kein eigenes Skript: alles steckt in den Dotfiles aus Phase 02.
 
+- **Phase 06 – Paketabgleich:** `packages-basis.txt` = was der Installer (Minimal Install, dnf-Transaktion 1) mitbringt, zählt nicht als Abweichung. Später dazugekommen und jetzt in packages.txt: `curl`, `ffmpeg`, `rpmfusion-*-release`. **mplayer entfernt** (per Hand installiert, mpv reicht). Pakete der Keep-Liste werden per `dnf mark user` markiert, damit `autoremove` sie nicht als bloße Abhängigkeit entfernt.
+- **Von den Sticks übernommen (13.12.2026):** `saos-desktop` Commit 06b20b4 aus `nachtrag.tar` (Fast-Forward), Timer-Sounds → `~/.local/share/sounds`, YT-Tracks → `~/Musik/YT`. Offen: Oskalizer (Programm + Sprachmodell), Schlüssel/KeePass/.env, `old-backup-*.7z`, `photo-backup`.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
