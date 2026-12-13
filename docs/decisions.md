@@ -65,6 +65,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **Immer an (Saos, 13.12.2026, wie altes System):** logind-Drop-in `system/logind/10-immer-an.conf` (Deckel, Standby-/Ruhezustand-Tasten, Leerlauf = ignore) + sleep/suspend/hibernate/hybrid-sleep/suspend-then-hibernate.target maskiert (Phase 01). Deckel zu ohne externen Monitor → hyprland.lua macht eDP per dpms dunkel, Deckel auf → wieder an. hypridle sperrt weiterhin nach 10 min (sperren ≠ schlafen).
 
+- **dsh (local-tile):** `@deepseek-ai/dsh@0.2.2-rc.5` global über mise-npm (13.12.2026). npm hat die Installations-Skripte von dsh-subprocess-local, koffi, node-pty und protobufjs nicht ausgeführt (allow-scripts) – falls dsh beim Start an nativen Modulen scheitert, dort ansetzen. Profil `~/.dsh/profiles/web/cordis.patch.yml` (lokale Modelle über Router :8090) fehlt noch, vermutlich im verschlüsselten old-backup.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
