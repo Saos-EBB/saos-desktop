@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# FIM-Autocomplete-Server für Emacs (saos-fim, C-'): llama-server mit Qwen2.5-Coder 1.5B auf 127.0.0.1:8012.
+# Gestartet über den User-Dienst llama-fim.service (kein Autostart beim Login).
+# llama-server: erst der eigene Build in ~/.local/opt/llama.cpp/current, sonst aus dem PATH.
+set -u
+MODELL="$HOME/.local/share/llama-models/fim/qwen2.5-coder-1.5b-q8_0.gguf"
+for s in "$HOME/.local/opt/llama.cpp/current/llama-server" "$(command -v llama-server 2>/dev/null)"; do
+  [ -n "$s" ] && [ -x "$s" ] && { SERVER=$s; break; }
+done
+[ -n "${SERVER:-}" ] || { echo "llama-server nicht gefunden (llama.cpp noch nicht installiert)" >&2; exit 1; }
+[ -f "$MODELL" ] || { echo "Modell fehlt: $MODELL" >&2; exit 1; }
+exec "$SERVER" -m "$MODELL" --alias qwen2.5-coder-1.5b -ngl 99 -c 4096 -ub 1024 -b 1024 \
+  --cache-reuse 256 --host 127.0.0.1 --port 8012

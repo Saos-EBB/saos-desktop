@@ -55,6 +55,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **BlackOps:** `saos-blackops` startet immer `~/Spiele/BlackOps/run.sh -dev` (alter Starter, Pfade auf ~/Spiele, Auflösung vom aktiven Monitor; Backup run.sh.bak5-fedora): Konsole + Cheats F1/F3/F4/F6/F7, Maps per `vstr <map>`. Cheat-Anzeige (cheat_hud.py + MangoHud) braucht python3-evdev und Gruppe input – nicht eingerichtet. Controller nativ über `-pad` (XInput, Einstellungen in `main/pad.cfg`, kein AntiMicroX/Flatpak nötig). Vorher: `WINEPREFIX=~/Spiele/blackops-prefix` (Prefix vom alten System, win64, keine Verweise auf /home/OLDUSER). Windows-User im Prefix heißt `USER`; `drive_c/users/USER` ist ein Link darauf, damit Wine unter dem neuen Login dieselben Einstellungen findet. Log: `~/.local/state/saos/blackops.log`.
 
+- **Emacs-Autocomplete (C-'):** `lisp/saos-fim.el` (eingebaut: url, json, Overlays) fragt `llama-server /infill` auf 127.0.0.1:8012, Vorschlag grau, TAB übernimmt. C-' startet/stoppt den User-Dienst `llama-fim.service` → `saos-llama-fim` (Qwen2.5-Coder 1.5B aus `~/.local/share/llama-models/fim`, Parameter wie das alte Zed-Setup). llama-server wird in `~/.local/opt/llama.cpp/current/` oder im PATH gesucht – **funktioniert erst, wenn Saos llama.cpp installiert hat.**
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |

@@ -19,5 +19,8 @@
 (keymap-global-set "C-7" #'saos-open-browser)     ; localhost im Browser
 (keymap-global-set "C-8" #'project-compile)       ; beliebiger Befehl im Projekt (build, test, lint)
 
+;; Autocomplete: lokales Qwen2.5-Coder an/aus (TAB übernimmt den grauen Vorschlag)
+(keymap-global-set "C-'" #'saos-fim-umschalten)
+
 (provide 'saos-keys)
 ;;; saos-keys.el ends here

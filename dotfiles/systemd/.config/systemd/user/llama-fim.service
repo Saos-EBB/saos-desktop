@@ -1,0 +1,13 @@
+[Unit]
+Description=llama-server FIM-Autocomplete :8012 (Qwen2.5-Coder 1.5B, Emacs saos-fim)
+After=graphical-session.target
+# höchstens 3 Fehlstarts pro Minute, dann aufgeben (z. B. llama.cpp fehlt)
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+ExecStart=%h/.local/bin/saos-llama-fim
+Restart=on-failure
+RestartSec=5
+
+# Kein [Install]: startet nicht beim Login, sondern mit C-' in Emacs (saos-fim).
