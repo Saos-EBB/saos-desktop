@@ -22,17 +22,31 @@ info() {   # kurzer Stand je Kachel, schnell (läuft bei jedem Neuzeichnen)
   esac
 }
 
+FLAECHE=$'\e[48;2;20;20;24m'   # Token fläche #141418 als Hintergrund
+OBEN=2                           # Zeilen vor dem ersten Knopf (Kopf + Leerzeile)
+
+# knopf <index>: Kasten über die ganze Breite, links "N  NAME", rechts der Stand
+knopf() {
+  local i=$1 w rahmen hg name rest st
+  w=$(( $(tput cols) - 2 ))
+  name="$((i + 1))  ${NAMEN[$i]}"
+  st=$(info "${NAMEN[$i]}")
+  (( ${#st} > w - ${#name} - 4 )) && st="${st:0:$(( w - ${#name} - 5 ))}…"
+  rest=$(( w - 2 - ${#name} - ${#st} ))
+  if [ "$i" -eq "$wahl" ]; then rahmen=$LILA; hg=$FLAECHE; name="$FETT$LILA$name"
+  else rahmen=$TINTE; hg=""; name="$FETT$TEXT$name"; fi
+  printf '%s┌%s┐%s\n' "$rahmen" "$(printf '─%.0s' $(seq 1 "$w"))" "$AUS"
+  printf '%s│%s %s%s%*s%s%s %s│%s\n' "$rahmen" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS$rahmen" "$AUS"
+  printf '%s└%s┘%s\n' "$rahmen" "$(printf '─%.0s' $(seq 1 "$w"))" "$AUS"
+}
+
 anzeigen() {
-  local i pfeil
+  local i
   {
     kopf "SYSTEM" "Auswahl"
     echo
-    for i in "${!NAMEN[@]}"; do
-      if [ "$i" -eq "$wahl" ]; then pfeil="$LILA$FETT> $((i + 1))  ${NAMEN[$i]}$AUS"; else pfeil="$GRAU  $((i + 1))  $TEXT${NAMEN[$i]}$AUS"; fi
-      printf '%s%*s%s%s\n' "$pfeil" $(( 12 - ${#NAMEN[$i]} )) "" "$GRAU" "$(info "${NAMEN[$i]}")$AUS"
-      echo
-    done
-    fuss "[1-4/enter] öffnen [j/k] wählen [q] zu"
+    for i in "${!NAMEN[@]}"; do knopf "$i"; done
+    fuss "[1-4/enter/klick] öffnen [↑↓] wählen [q] zu"
   } | zeichnen
 }
 
@@ -42,15 +56,33 @@ oeffnen() {
   kachel_start
 }
 
-kachel_start
+maus_an()  { printf '\e[?1000h\e[?1006h'; }
+maus_aus() { printf '\e[?1000l\e[?1006l'; }
+
+kachel_start; maus_an
+trap 'maus_aus; printf "\e[?25h"; stty echo 2>/dev/null' EXIT
 while true; do
   anzeigen
   IFS= read -rsn1 -t 3 taste || continue
+  if [ "$taste" = $'\e' ]; then
+    IFS= read -rsn2 -t 0.05 seq || { exit 0; }        # Esc allein
+    case "$seq" in
+      '[A') wahl=$(( (wahl + ${#NAMEN[@]} - 1) % ${#NAMEN[@]} )) ;;
+      '[B') wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
+      '[<') IFS= read -rsd 'M' -t 0.1 maus || { IFS= read -rsd 'm' -t 0.1 _ ; continue; }
+            IFS=';' read -r knopfnr x y <<< "$maus"
+            if [ "$knopfnr" = 0 ]; then
+              i=$(( (y - 1 - OBEN) / 3 ))
+              (( y - 1 >= OBEN && i >= 0 && i < ${#NAMEN[@]} )) && { wahl=$i; maus_aus; oeffnen "$wahl"; maus_an; }
+            fi ;;
+    esac
+    continue
+  fi
   case "$taste" in
-    q|$'\e') exit 0 ;;
+    q) exit 0 ;;
     j) wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
     k) wahl=$(( (wahl + ${#NAMEN[@]} - 1) % ${#NAMEN[@]} )) ;;
-    [1-4]) wahl=$(( taste - 1 )); oeffnen "$wahl" ;;
-    '') oeffnen "$wahl" ;;
+    [1-4]) wahl=$(( taste - 1 )); maus_aus; oeffnen "$wahl"; maus_an ;;
+    '') maus_aus; oeffnen "$wahl"; maus_an ;;
   esac
 done
