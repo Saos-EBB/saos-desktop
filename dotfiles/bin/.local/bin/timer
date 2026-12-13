@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# timer HH:MM:SS [-m "text"] [-pink|-blue|-red|-green] [-gun]... [-cat]...
+#   -m "text"  Kachel mit dem Text öffnen, statt den Bildschirm aufblitzen zu lassen
+#   -pink, -blue (babyblau), -red (dunkle Kirsche), -green (lime)
+#              Farbe von Kachel bzw. Blitz (Standard: pink)
+#   -gun       Shotgun-Sound, -cat Katzen-Miauen; stapelbar, spielen nacheinander
+# Ohne -m, Farbe und Sound: pinker Blitz. Nur Sound: kein Blitz.
+# Läuft als systemd-User-Timer im Hintergrund weiter, auch wenn das Terminal zu ist.
+#   timer list   laufende Timer anzeigen
+#   timer stop   alle laufenden Timer abbrechen
+set -eu
+
+usage() { echo "Nutzung: timer HH:MM:SS [-m \"text\"] [-pink|-blue|-red|-green] [-gun]... [-cat]...  |  timer list  |  timer stop" >&2; exit 1; }
+
+[ $# -ge 1 ] || usage
+
+# Countdown fürs Leisten-Widget "CLI-Timer"
+state="$HOME/.local/state/cli-timer"
+mkdir -p "$state"
+
+case "$1" in
+    list) systemctl --user list-timers 'cli-timer-*' --no-pager; exit 0 ;;
+    stop) systemctl --user stop 'cli-timer-*.timer'; rm -f "$state"/*.t "$state"/*.m; echo "Alle Timer gestoppt."; exit 0 ;;
+esac
+
+[[ "$1" =~ ^([0-9]+):([0-5][0-9]):([0-5][0-9])$ ]] || usage
+secs=$((10#${BASH_REMATCH[1]} * 3600 + 10#${BASH_REMATCH[2]} * 60 + 10#${BASH_REMATCH[3]}))
+[ "$secs" -gt 0 ] || usage
+label="$1"; shift
+
+farbe=""; text=""; schrift="#000000"; sounds=""
+gun="pw-play $HOME/.local/share/sounds/shotgun3.wav"
+cat_="pw-play $HOME/.local/share/sounds/meow.wav"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -pink) farbe="#ff5fa2"; schrift="#000000" ;;
+        -blue) farbe="#89cff0"; schrift="#000000" ;;
+        -red) farbe="#7b1230"; schrift="#ffffff" ;;      # Schwarz wäre auf Dunkelrot kaum lesbar
+        -green) farbe="#a6ff00"; schrift="#000000" ;;
+        -m) [ $# -ge 2 ] && [ -n "$2" ] || usage; text="$2"; shift ;;
+        -gun|-shotgun) sounds="$sounds$gun; " ;;
+        -cat) sounds="$sounds$cat_; " ;;
+        *) usage ;;
+    esac
+    shift
+done
+
+unit="cli-timer-$(date +%s%N)"
+# Der Text liegt in einer Datei: so muss er weder durch sh noch durch systemds $/%-Ersetzung
+bild=""
+if [ -n "$text" ]; then
+    printf '%s' "$text" > "$state/$unit.m"
+    bild="kitty --class saos-timer-tile --title TIMER -o 'background=${farbe:-#ff5fa2}' -o 'foreground=$schrift' -o background_opacity=1 -o font_size=16 -o window_padding_width=24 -o confirm_os_window_close=0 $HOME/.local/bin/saos-timer-tile '$state/$unit.m'"
+elif [ -n "$farbe" ] || [ -z "$sounds" ]; then
+    bild="$HOME/.local/bin/pinkflash 0.3 '${farbe:-#ff5fa2}' --silent"
+fi
+
+echo "$(( $(date +%s) + secs )) $label" > "$state/$unit.t"
+# Kein setsid: der Dienst muss leben, bis die Kachel zu ist, sonst beendet systemd sie mit ihm
+systemd-run --user --quiet --unit="$unit" --on-active="${secs}s" --timer-property=AccuracySec=1s \
+    --setenv=WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" --setenv=DISPLAY="${DISPLAY:-}" \
+    --setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    /bin/sh -c "rm -f '$state/$unit.t'; notify-send -a Timer 'Timer abgelaufen' '$label'; ${bild:+$bild & }$sounds wait"
+
+echo "Timer $label läuft – fertig um $(date -d "+${secs} seconds" +%H:%M:%S)."

@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# BT-Kachel (über saos-tile): Bluetooth an/aus, gekoppelte Geräte verbinden/trennen, neue suchen und koppeln.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+declare -a macs=()
+
+# MAC<TAB>Name<TAB>gekoppelt(1/0)<TAB>verbunden(1/0)<TAB>Akku — gekoppelte zuerst, dann gefundene
+geraete() {
+  local mac name info
+  bluetoothctl devices 2>/dev/null | awk '$1=="Device"{m=$2; $1=$2=""; sub(/^  /,""); if(!s[m]++) print m"\t"$0}' |
+  while IFS=$'\t' read -r mac name; do
+    info=$(bluetoothctl info "$mac" 2>/dev/null)
+    printf '%s\t%s\t%s\t%s\t%s\n' "$mac" "$name" \
+      "$(grep -q 'Paired: yes' <<< "$info" && echo 1 || echo 0)" \
+      "$(grep -q 'Connected: yes' <<< "$info" && echo 1 || echo 0)" \
+      "$(sed -n 's/.*Battery Percentage: 0x[0-9a-f]* (\([0-9]*\)).*/\1/p' <<< "$info")"
+  done | sort -t$'\t' -k3,3r -k4,4r
+}
+
+anzeigen() {
+  local hinweis=${1:-"[1-9] verbinden/trennen [s] suchen [p] an/aus"} an liste
+  an=$(bluetoothctl show 2>/dev/null | grep -q 'Powered: yes' && echo an || echo aus)
+  liste=$([ "$an" = an ] && geraete)
+  # Auswahl-Liste hier füllen: der Block unten läuft in einer Pipe (Unter-Shell)
+  macs=()
+  while IFS=$'\t' read -r mac _; do [ -n "$mac" ] && macs+=("$mac"); done <<< "$liste"
+  {
+    kopf "BT" "$an"
+    echo
+    printf '%sGERÄTE%s\n' "$GRAU" "$AUS"
+    local i=0 mac name gek verb akku farbe zustand
+    while IFS=$'\t' read -r mac name gek verb akku; do
+      [ -n "$mac" ] || continue
+      i=$((i + 1))
+      farbe=$GRAU; zustand=""
+      [ "$gek" = 1 ] && farbe=$TEXT
+      [ "$verb" = 1 ] && { farbe=$LILA; zustand="verbunden"; }
+      [ "$gek" = 0 ] && zustand="neu"
+      [ -n "$akku" ] && zustand="$zustand $akku%"
+      printf '%s%s %s%-26.26s %s%s%s\n' "$GRAU" "$i" "$farbe" "$name" "$GRAU" "$zustand" "$AUS"
+    done <<< "$liste"
+    (( i == 0 )) && printf '%s%s%s\n' "$GRAU" "$([ "$an" = an ] && echo "keine geräte · [s] suchen" || echo "bluetooth ist aus · [p] einschalten")" "$AUS"
+    fuss "$hinweis"
+  } | zeichnen
+}
+
+umschalten() {   # verbinden, trennen oder (neu) koppeln
+  local mac=$1 info
+  info=$(bluetoothctl info "$mac" 2>/dev/null)
+  if grep -q 'Connected: yes' <<< "$info"; then
+    anzeigen "trenne …"; bluetoothctl disconnect "$mac" >/dev/null 2>&1
+  elif grep -q 'Paired: yes' <<< "$info"; then
+    anzeigen "verbinde …"; bluetoothctl connect "$mac" >/dev/null 2>&1 || anzeigen "verbinden fehlgeschlagen"
+  else
+    anzeigen "kopple …"
+    bluetoothctl pair "$mac" >/dev/null 2>&1 && bluetoothctl trust "$mac" >/dev/null 2>&1 \
+      && bluetoothctl connect "$mac" >/dev/null 2>&1 || { anzeigen "koppeln fehlgeschlagen (gerät im koppelmodus?)"; sleep 2; }
+  fi
+}
+
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 3 taste || continue
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    p) bluetoothctl show | grep -q 'Powered: yes' && bluetoothctl power off >/dev/null || bluetoothctl power on >/dev/null ;;
+    s) anzeigen "suche 10 s … (gerät in den koppelmodus)"; bluetoothctl --timeout 10 scan on >/dev/null 2>&1 ;;
+    [1-9]) n=$((taste - 1)); [ -n "${macs[$n]:-}" ] && umschalten "${macs[$n]}" ;;
+  esac
+done

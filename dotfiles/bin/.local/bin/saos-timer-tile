@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Nachrichten-Kachel von `timer -m`: zeigt den Text aus Datei $1 mittig, q/Esc/Enter schließt.
+# Hintergrund und Schriftfarbe setzt timer über kitty -o.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+text=$(cat "$1"); rm -f "$1"
+
+zeigen() {
+  local zeilen=$1 spalten=$2 z oben links
+  local -a teile
+  mapfile -t teile < <(printf '%s\n' "$text" | fold -s -w "$spalten")
+  oben=$(( (zeilen - ${#teile[@]}) / 2 )); (( oben < 0 )) && oben=0
+  printf '\e[2J\e[H%s' "$FETT"
+  for (( z = 0; z < oben; z++ )); do printf '\n'; done
+  for z in "${teile[@]}"; do
+    z=${z% }
+    links=$(( (spalten - ${#z}) / 2 )); (( links < 0 )) && links=0
+    printf '%*s%s\n' "$links" "" "$z"
+  done
+  printf '%s' "$AUS"
+}
+
+gross=""
+while true; do
+  neu=$(stty size)
+  if [ "$neu" != "$gross" ]; then gross=$neu; zeigen ${neu% *} ${neu#* }; fi
+  if read -rsn1 -t 0.5 k; then
+    case "$k" in q|Q|$'\e'|"") exit 0 ;; esac
+  elif [ $? -le 128 ]; then exit 0; fi   # Eingabe zu; über 128 = nur Zeitablauf
+done

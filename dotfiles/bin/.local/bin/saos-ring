@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# saos-ring – Meta+Shift+Space: Ring über alle Kacheln (saos-tile).
+# Mausrad/Pfeile/J,K drehen, Enter/Space/Klick öffnet, Ziffer öffnet direkt, Esc schließt.
+# Zweiter Tastendruck schließt den Ring wieder.
+import math, os, signal, subprocess, sys, time
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, GLibUnix, Gtk, GtkLayerShell
+import cairo
+
+KACHELN = [("net", "NET", "Netzwerk"), ("bat", "BAT", "Akku"), ("vol", "VOL", "Lautstärke"),
+           ("bt", "BT", "Bluetooth"), ("sk3", "SK3", "Skate 3"), ("ports", "PORTS", "Offene Ports"), ("kbd", "KBD", "Tastaturfarbe"), ("sys", "SYS", "Systemmonitor"), ("docker", "DOCK", "Docker")]
+
+BREITE = 640
+SCHRIFT = "JetBrains Mono"
+GROESSE = 13
+LILA = (0xcd / 255, 0x57 / 255, 1)
+LILA2 = (0x9d / 255, 0x57 / 255, 1)
+GRUND = (0x08 / 255, 0x07 / 255, 0x0a / 255)
+TEXT = (0xf5 / 255, 0xf5 / 255, 0xf6 / 255)
+LEISE = (0x8a / 255, 0x8a / 255, 0x93 / 255)
+
+SPERRE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "saos-ring.pid")
+
+
+def schon_offen():
+    try:
+        pid = int(open(SPERRE).read())
+        if "saos-ring" not in open(f"/proc/{pid}/cmdline").read():
+            return False
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+class Ring(Gtk.Window):
+    def __init__(self):
+        super().__init__()
+        self.wahl = 0
+        self.winkel = 0.0  # angezeigte Drehung in Schritten, läuft der Wahl weich nach
+        self.punkte = []
+        self.rad = 0.0
+
+        GtkLayerShell.init_for_window(self)
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_namespace(self, "saos-ring")
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+        GtkLayerShell.set_exclusive_zone(self, -1)
+        # Ganzer Bildschirm (durchsichtig): Rad dreht überall, Klick daneben schließt
+        for kante in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(self, kante, True)
+
+        self.set_app_paintable(True)
+        visual = self.get_screen().get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
+        self.flaeche = Gtk.DrawingArea()
+        self.add(self.flaeche)
+        self.flaeche.connect("draw", self.zeichnen)
+        self.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("scroll-event", self.gescrollt)
+        self.connect("button-press-event", self.geklickt)
+        self.connect("key-press-event", self.taste)
+        self.connect("destroy", Gtk.main_quit)
+        GLib.timeout_add(16, self.schritt)
+
+    def drehen(self, um):
+        self.wahl += um
+
+    def aktuell(self):
+        return KACHELN[self.wahl % len(KACHELN)]
+
+    def oeffnen(self, kachel):
+        subprocess.Popen([os.path.expanduser("~/.local/bin/saos-tile"), kachel[0]], start_new_session=True)
+        self.destroy()
+
+    def gescrollt(self, _w, e):
+        if e.direction == Gdk.ScrollDirection.SMOOTH:
+            self.rad += e.delta_y
+            while abs(self.rad) >= 1:  # Touchpad: ein Schritt je ganze Raste
+                schritt = 1 if self.rad > 0 else -1
+                self.drehen(schritt)
+                self.rad -= schritt
+        elif e.direction in (Gdk.ScrollDirection.DOWN, Gdk.ScrollDirection.RIGHT):
+            self.drehen(1)
+        elif e.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.LEFT):
+            self.drehen(-1)
+        return True
+
+    def geklickt(self, _w, e):
+        if e.button != 1:
+            self.destroy()
+            return True
+        for x, y, r, kachel in self.punkte:
+            if math.hypot(e.x - x, e.y - y) <= r:
+                self.oeffnen(kachel)
+                return True
+        a = self.flaeche.get_allocation()
+        # Innerhalb des Rahmens passiert nichts, daneben schließt
+        if abs(e.x - a.width / 2) > BREITE / 2 or abs(e.y - a.height / 2) > BREITE / 2:
+            self.destroy()
+        return True
+
+    def taste(self, _w, e):
+        k = e.keyval
+        if k == Gdk.KEY_Escape:
+            self.destroy()
+        elif k in (Gdk.KEY_Right, Gdk.KEY_Down, Gdk.KEY_j, Gdk.KEY_l, Gdk.KEY_Tab):
+            self.drehen(1)
+        elif k in (Gdk.KEY_Left, Gdk.KEY_Up, Gdk.KEY_k, Gdk.KEY_h, Gdk.KEY_ISO_Left_Tab):
+            self.drehen(-1)
+        elif k in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            self.oeffnen(self.aktuell())
+        elif Gdk.KEY_1 <= k < Gdk.KEY_1 + len(KACHELN):
+            self.oeffnen(KACHELN[k - Gdk.KEY_1])
+        return True
+
+    def schritt(self):
+        diff = self.wahl - self.winkel
+        if abs(diff) > 0.001:
+            self.winkel += diff * 0.25
+            self.flaeche.queue_draw()
+        return True
+
+    def text(self, c, s, x, y, farbe, groesse=GROESSE, fett=False, mitte=True):
+        c.select_font_face(SCHRIFT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if fett else cairo.FONT_WEIGHT_NORMAL)
+        c.set_font_size(groesse)
+        m = c.text_extents(s)
+        c.move_to(x - (m.width / 2 + m.x_bearing if mitte else 0), y - (m.height / 2 + m.y_bearing))
+        c.set_source_rgb(*farbe)
+        c.show_text(s)
+        c.new_path()  # show_text lässt den Stift stehen, sonst zieht das nächste arc eine Linie
+
+    def zeichnen(self, _w, c):
+        a = self.flaeche.get_allocation()
+        c.set_operator(cairo.OPERATOR_SOURCE)
+        c.set_source_rgba(*GRUND, 0.55)
+        c.paint()
+        c.set_operator(cairo.OPERATOR_OVER)
+
+        x0, y0 = (a.width - BREITE) / 2, (a.height - BREITE) / 2
+        # Rahmen
+        c.rectangle(x0, y0, BREITE, BREITE)
+        c.set_source_rgb(*GRUND)
+        c.fill_preserve()
+        c.set_source_rgb(*LILA2)
+        c.set_line_width(2)
+        c.stroke()
+        # Kopf
+        self.text(c, "KACHELN", x0 + 20, y0 + 24, TEXT, fett=True, mitte=False)
+        c.move_to(x0, y0 + 46)
+        c.line_to(x0 + BREITE, y0 + 46)
+        c.set_source_rgb(*LILA2)
+        c.set_line_width(1)
+        c.stroke()
+        # Fuß unten
+        tasten = "Rad/Pfeile drehen · Enter öffnen · 1-%d direkt · Esc zu" % len(KACHELN)
+        self.text(c, tasten, x0 + BREITE / 2, y0 + BREITE - 22, LILA)
+
+        cx, cy = a.width / 2, y0 + 46 + (BREITE - 46 - 44) / 2
+        radius = 200
+        c.arc(cx, cy, radius, 0, 2 * math.pi)
+        c.set_source_rgba(*LILA2, 0.35)
+        c.set_line_width(1)
+        c.stroke()
+
+        self.punkte = []
+        n = len(KACHELN)
+        for i, kachel in enumerate(KACHELN):
+            w = (i - self.winkel) / n * 2 * math.pi - math.pi / 2  # die Gewählte steht oben
+            x, y = cx + radius * math.cos(w), cy + radius * math.sin(w)
+            gewaehlt = i == self.wahl % n
+            r = 50 if gewaehlt else 40
+            self.punkte.append((x, y, r, kachel))
+            c.arc(x, y, r, 0, 2 * math.pi)
+            c.set_source_rgb(*(LILA if gewaehlt else GRUND))
+            c.fill_preserve()
+            c.set_source_rgb(*(LILA if gewaehlt else LILA2))
+            c.set_line_width(1.5)
+            c.stroke()
+            schrift = GRUND if gewaehlt else TEXT
+            self.text(c, kachel[1], x, y + 1, schrift, GROESSE + 2 if gewaehlt else GROESSE, fett=True)
+            self.text(c, str(i + 1), x, y - r + 13, schrift if gewaehlt else LILA, GROESSE - 2)
+        self.text(c, self.aktuell()[1], cx, cy - 12, TEXT, 22, fett=True)
+        self.text(c, self.aktuell()[2], cx, cy + 18, LEISE)
+        return False
+
+
+if __name__ == "__main__":
+    if schon_offen():
+        sys.exit(0)
+    open(SPERRE, "w").write(str(os.getpid()))
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, Gtk.main_quit)
+    fenster = Ring()
+    fenster.show_all()
+    Gtk.main()

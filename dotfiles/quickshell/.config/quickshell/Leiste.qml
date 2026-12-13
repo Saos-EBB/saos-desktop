@@ -1,0 +1,96 @@
+import Quickshell
+import Quickshell.Hyprland
+import QtQuick
+
+// Leiste oben, eine je Monitor. Nur Text, keine Icons.
+// Links: Arbeitsflächen · Mitte: Uhr · Rechts: TIMER VOL BT NET BAT
+// Klick auf VOL/BT/NET/BAT = Einzelkachel, Rechtsklick = Sammelkachel (auch Meta+V).
+PanelWindow {
+    id: leiste
+    required property var modelData
+    screen: modelData
+
+    anchors { top: true; left: true; right: true }
+    implicitHeight: Farben.leiste
+    color: Farben.bg
+
+    signal sammel()
+
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width; height: 1
+        color: Farben.linie
+    }
+
+    // --- Arbeitsflächen dieses Monitors (ohne Special-Workspaces)
+    Row {
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+        Repeater {
+            model: Hyprland.workspaces
+            delegate: Etikett {
+                required property var modelData
+                visible: modelData.id > 0 && modelData.monitor?.name === leiste.screen?.name
+                height: parent.height
+                text: modelData.name
+                hervor: modelData.active
+                onLinks: modelData.activate()
+            }
+        }
+    }
+
+    // --- Uhr
+    SystemClock { id: uhr; precision: SystemClock.Minutes }
+    Text {
+        anchors.centerIn: parent
+        text: Qt.formatDateTime(uhr.date, "HH:mm")
+        color: Farben.text
+        font.family: Farben.schrift
+        font.pixelSize: Farben.groesse + 2
+        font.letterSpacing: 1
+    }
+
+    // --- Status rechts
+    Row {
+        anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+
+        Etikett {
+            height: parent.height
+            visible: Status.timer !== ""
+            text: Status.timer
+            hervor: true
+            hervorFarbe: Farben.akzent2
+            onLinks: Status.starte([Quickshell.env("HOME") + "/.local/bin/saos-timer"])
+        }
+        Etikett {
+            height: parent.height
+            text: Status.stumm ? "VOL —" : "VOL " + Math.round(Status.lautstaerke * 100)
+            onLinks: Status.kachel("vol")
+            onRechts: leiste.sammel()
+        }
+        Etikett {
+            height: parent.height
+            text: !Status.btAn ? "BT —"
+                : Status.btVerbunden.length ? "BT " + Status.btVerbunden[0].name
+                : "BT"
+            onLinks: Status.kachel("bt")
+            onRechts: leiste.sammel()
+        }
+        Etikett {
+            height: parent.height
+            text: !Status.wlanAn ? "NET —"
+                : Status.netzAktiv ? "NET " + Status.netzAktiv.name
+                : "NET ?"
+            onLinks: Status.kachel("net")
+            onRechts: leiste.sammel()
+        }
+        Etikett {
+            height: parent.height
+            visible: Status.hatAkku
+            text: "BAT " + Status.akkuProzent + (Status.laedt ? "+" : "")
+            hervor: !Status.laedt && Status.akkuProzent <= 20
+            hervorFarbe: Farben.akzent2
+            onLinks: Status.kachel("bat")
+            onRechts: leiste.sammel()
+        }
+    }
+}

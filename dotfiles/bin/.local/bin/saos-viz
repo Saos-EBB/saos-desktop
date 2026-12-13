@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Audio-Visualizer auf der Hintergrund-Ebene (hinter allen Fenstern), ein Panel je Monitor.
+# Entscheidungen: viz_regel immer, viz_position unten (volle Breite), viz_hoehe 50 %.
+# Ohne Ton sind alle Balken null (unsichtbar), cava schläft nach 3 s (sleep_timer).
+# Aufruf beim Start und bei monitor.added/removed (hyprland.lua) – startet alle Panels neu.
+set -u
+HOEHE_PROZENT=50
+RUN="${XDG_RUNTIME_DIR:-/tmp}/saos-viz"
+mkdir -p "$RUN"
+
+# alte Panels beenden
+for f in "$RUN"/*.pid; do
+  [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null
+  rm -f "$f"
+done
+
+hyprctl monitors -j | jq -r '.[] | select(.disabled | not) | "\(.name) \(.height) \(.scale)"' |
+while read -r name hoehe scale; do
+  # logische Höhe (bei Skalierung 0.75: 1080 / 0.75 = 1440)
+  oben=$(awk -v h="$hoehe" -v s="$scale" -v p="$HOEHE_PROZENT" 'BEGIN { printf "%d", h / s * (100 - p) / 100 }')
+  kitten panel --edge=center --layer=background --output-name="$name" \
+    --margin-top="$oben" --exclusive-zone=0 --class=saos-viz \
+    -o background_opacity=0 -o window_padding_width=0 \
+    -o font_family="JetBrains Mono" \
+    cava -p "$HOME/.config/cava/saos" >/dev/null 2>&1 &
+  echo $! > "$RUN/$name.pid"
+done

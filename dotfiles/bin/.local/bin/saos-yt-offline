@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# saos-yt-offline: von saos-yt (Meta+Y) beim Start aufgerufen, entscheidet, ob es Brave überhaupt braucht.
+# Liest die Queue der YT-Kachel (~/.local/state/saos/yt-queue.json, schreibt saos-bass-host bei jeder Änderung) und die
+# Liste der geladenen Tracks (apps/yt-skin/lokal-liste.json, schreibt saos-ytl-liste). Liegen der laufende Eintrag (Platz
+# play) und der nächste (play+1, bei Loop „queue“ am Ende wieder der erste) als Datei in ~/Musik/YT, spielt mpv die
+# Queue ab play ohne Brave: nur lokale Einträge, Einträge ohne Datei werden übersprungen, Start/Ende je Eintrag bleiben.
+# Exit 0 = mpv gestartet, 1 = Brave nötig (keine Queue, oder play/play+1 nur auf YouTube).
+# Medientasten über mpv-mpris (/etc/mpv/scripts). Fortschritt in mpv geht nicht zurück an die Kachel: die macht danach dort weiter, wo sie war.
+import json, os, re, subprocess, sys
+
+APPS = os.path.expanduser("~/dev/saos-desktop/apps")
+QUEUE = os.path.expanduser("~/.local/state/saos/yt-queue.json")
+LAUFZEIT = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+PID = os.path.join(LAUFZEIT, "saos-yt-offline.pid")
+
+try:
+    with open(QUEUE) as f: q = json.load(f)
+    with open(os.path.join(APPS, "yt-skin", "lokal-liste.json")) as f: l = json.load(f)
+except (OSError, ValueError):
+    sys.exit(1)
+queue, ix, loop = q.get("queue") or [], int(q.get("ix") or 0), q.get("loop") or "aus"
+if not 0 <= ix < len(queue): sys.exit(1)
+
+# Video-ID → Dateien, wie lokalDatei() in app.js: ganzer Track, sonst ein Ausschnitt a–b, der [von, bis] abdeckt (±1 s)
+lokal = {}
+for d in l.get("dateien", []):
+    x = re.search(r"\[([A-Za-z0-9_-]{11})(?: (\d+):(\d\d)-(\d+):(\d\d))?\]\.[^.]+$", d)
+    if x: lokal.setdefault(x[1], []).append((d, int(x[2]) * 60 + int(x[3]) if x[2] else 0, int(x[4]) * 60 + int(x[5]) if x[4] else None))
+def datei(e):
+    fs = lokal.get(e.get("id"), [])
+    bis = e.get("bis") or e.get("len") or 0
+    return next((f for f in fs if f[2] is None), None) or next((f for f in fs if f[1] <= (e.get("von") or 0) + 1 and f[2] >= bis - 1), None)
+
+naechster = ix + 1 if ix + 1 < len(queue) else (0 if loop == "queue" and len(queue) > 1 else None)
+if not datei(queue[ix]) or (naechster is not None and not datei(queue[naechster])): sys.exit(1)
+
+# Wiedergabeliste ab play; bei Loop „queue“ danach der Anfang bis play-1 (mpv wiederholt sie dann komplett).
+# Je Eintrag eine Gruppe --{ … --} mit eigenem Start/Ende (relativ zur Datei, Ausschnitte beginnen bei off) und Titel.
+reihe = queue[ix:] + (queue[:ix] if loop == "queue" else [])
+eintraege = []
+for e in reihe:
+    f = datei(e)
+    if not f: continue
+    name, off, _ = f
+    von, bis, len_ = e.get("von") or 0, e.get("bis") or 0, e.get("len") or 0
+    g = ["--{", f"--force-media-title={e.get('t') or name}"]
+    if von - off > 0.5: g.append(f"--start={von - off:.1f}")
+    if bis and not (f[2] is None and len_ and bis >= len_ - 0.5): g.append(f"--end={bis - off:.1f}")
+    eintraege.append(g + [os.path.join(l["ordner"], name), "--}"])
+
+wiederholen = {"queue": ["--loop-playlist=inf"], "eintrag": ["--loop-file=inf"]}.get(loop, [])
+p = subprocess.Popen(["mpv", "--force-window=yes", "--wayland-app-id=saos-yt-offline", "--title=YT offline · ${media-title}",
+                      "--ytdl=no", "--load-unsafe-playlists=no", *wiederholen, *(x for g in eintraege for x in g)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+with open(PID, "w") as f: f.write(str(p.pid))
+subprocess.run(["notify-send", "-a", "YT", "-t", "2500", "YT offline", f"{len(eintraege)} lokale Einträge ab Platz {ix + 1} · mpv"],
+               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Super+Print: Bereich aufnehmen, Super+Shift+Print: ganzer Bildschirm.
+# Nochmal drücken stoppt die Aufnahme. Videos liegen in ~/Videos/Aufnahmen.
+# Ton: was gerade aus dem Standard-Ausgang kommt (Systemton, kein Mikro).
+set -u
+if pidof wf-recorder >/dev/null; then
+  pkill -INT -x wf-recorder
+  notify-send -a saos-rec "Aufnahme gestoppt" "$(cat "${XDG_RUNTIME_DIR}/saos-rec" 2>/dev/null)"
+  exit 0
+fi
+
+ziel="$(xdg-user-dir VIDEOS)/Aufnahmen"
+mkdir -p "$ziel"
+datei="$ziel/aufnahme-$(date +%F_%H-%M-%S).mp4"
+
+if [ "${1:-bereich}" = voll ]; then
+  geo=()
+else
+  g="$(slurp -b 0b0b0d99 -c 4d8dff -w 1)" || exit 0   # Esc = abbrechen
+  geo=(-g "$g")
+fi
+echo "${datei/#$HOME/~}" > "${XDG_RUNTIME_DIR}/saos-rec"
+notify-send -a saos-rec "Aufnahme läuft" "Stoppen: nochmal dieselbe Taste"
+ton="$(pactl get-default-sink).monitor"
+exec wf-recorder "${geo[@]}" -c libopenh264 -p b=8M --audio="$ton" -C aac -f "$datei"

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Von hypridle nach 10 min ohne Eingabe gestartet. Sperrt erst, wenn wirklich nichts läuft:
+#   - kein Ton (PipeWire/Pulse-Stream nicht pausiert)
+#   - kein Claude-Agent arbeitet (Spinner im Fenstertitel oder laufender Unterprozess)
+#   - kein Prozess in kitty/Terminator braucht spürbar CPU (Build, Test, …)
+# Sonst alle 30 s neu prüfen. Jede Eingabe beendet das Skript (on-resume in hypridle.conf).
+set -u
+PIDFILE="${XDG_RUNTIME_DIR:-/tmp}/saos-idle-lock.pid"
+INTERVALL=30
+CPU_SCHWELLE=3   # CPU-Sekunden pro Intervall (= 10 %), darüber gilt das Terminal als beschäftigt
+
+echo $$ > "$PIDFILE"
+trap 'rm -f "$PIDFILE"' EXIT
+TICK=$(getconf CLK_TCK)
+
+ton_laeuft() {
+  pactl -f json list sink-inputs 2>/dev/null | jq -e 'any(.[]; .corked == false)' >/dev/null
+}
+
+agent_arbeitet() {
+  # Claude Code zeigt beim Arbeiten einen Spinner im Titel (◐ ◓ ◑ ◒ bzw. Braille), im Leerlauf ✳
+  hyprctl clients -j | jq -e 'any(.[]; .title | test("^[◐◓◑◒⠁-⣿]"))' >/dev/null && return 0
+  # Agent führt gerade ein Werkzeug/Befehl aus
+  local p
+  for p in $(pgrep -x claude); do pgrep -P "$p" >/dev/null && return 0; done
+  return 1
+}
+
+# Alle Nachfahren der Terminal-Fenster (ohne die Terminals selbst)
+nachfahren() {
+  local wurzeln kinder alle=""
+  wurzeln=$(pgrep -x 'kitty|terminator' | tr '\n' ' ')
+  while [ -n "${wurzeln// /}" ]; do
+    kinder=""
+    for p in $wurzeln; do kinder="$kinder $(pgrep -P "$p" | tr '\n' ' ')"; done
+    alle="$alle $kinder"; wurzeln=$kinder
+  done
+  echo $alle
+}
+
+# "pid ticks" je Prozess; die Differenz nur über Prozesse, die in beiden Messungen leben
+cpu_ticks() {
+  local p t
+  for p in $(nachfahren); do
+    # claude selbst nicht mitzählen: die TUI braucht auch im Leerlauf etwas CPU
+    [ "$(cat /proc/"$p"/comm 2>/dev/null)" = claude ] && continue
+    t=$(awk '{print $14+$15}' /proc/"$p"/stat 2>/dev/null) && echo "$p $t"
+  done | sort
+}
+
+cpu_delta() {  # $1 = alte Messung, $2 = neue Messung → CPU-Sekunden
+  join <(echo "$1") <(echo "$2") | awk -v tick="$TICK" '$3 > $2 { s += $3 - $2 } END { printf "%d", s / tick }'
+}
+
+vorher=$(cpu_ticks)
+while true; do
+  sleep "$INTERVALL"
+  jetzt=$(cpu_ticks)
+  delta=$(cpu_delta "$vorher" "$jetzt"); vorher=$jetzt
+  if ton_laeuft || agent_arbeitet || [ "$delta" -ge "$CPU_SCHWELLE" ]; then
+    continue
+  fi
+  # Nicht per exec: on-resume beendet die PID aus $PIDFILE, das darf nie hyprlock treffen
+  rm -f "$PIDFILE"
+  setsid -f "$HOME/.local/bin/saos-lock" >/dev/null 2>&1
+  exit 0
+done

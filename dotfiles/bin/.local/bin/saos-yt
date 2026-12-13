@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# YT: eigenes YouTube-Fenster im SAOS-Look (apps/yt-skin). Läuft im normalen Brave-Profil: dort ist Saos
+# bei YouTube angemeldet und Shields blocken die Werbung (sonst hängt jeder vorgeladene Titel darin).
+# Die Erweiterung ist dort einmalig als „entpackt“ geladen (brave://extensions, Entwicklermodus).
+# Die Oberfläche läuft auf youtube.com/robots.txt (siehe app.js). Läuft YT schon: hinspringen.
+# Offline-Start: läuft die Kachel nicht und liegen Platz play und play+1 der Queue lokal in ~/Musik/YT,
+# spielt mpv sie ohne Brave (saos-yt-offline). Läuft dieses mpv schon: hinspringen. saos-yt --online: immer Brave.
+"$HOME/.local/bin/saos-ytl-liste"   # Liste der lokal geladenen Tracks (~/Musik/YT) für die Erweiterung
+KLASSE='^brave-www\.youtube\.com__robots'
+brave() { exec "$HOME/.local/bin/saos-app" "$KLASSE" brave-browser --app="https://www.youtube.com/robots.txt"; }
+
+[ "${1:-}" = "--online" ] && brave
+hyprctl clients -j | jq -e --arg k "$KLASSE" 'any(.[]; .class | test($k))' >/dev/null && brave
+pid=$(cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/saos-yt-offline.pid" 2>/dev/null)
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  hyprctl dispatch "hl.dsp.focus({ window = \"pid:$pid\" })" >/dev/null
+  exit
+fi
+"$HOME/.local/bin/saos-yt-offline" || brave

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# VOL-Kachel (über saos-tile): Ausgabe wechseln, Bass-Boost an/aus (saos-bassboost).
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+BOOST="$HOME/.local/bin/saos-bassboost"
+declare -a karten=() profile=()
+
+# Mögliche Ausgaben: je Karte die verfügbaren Profile mit Ausgang (ohne off/pro-audio).
+# Ausgabe: karte<TAB>profil<TAB>name<TAB>aktiv(1/0)
+# Echtes Ausgabegerät: bei Bass-Boost dessen Ziel, sonst der Standard
+echte_ausgabe() {
+  local conf="$XDG_RUNTIME_DIR/saos-bassboost.conf"
+  if [ "$("$BOOST" status)" = an ] && [ -r "$conf" ]; then
+    sed -n 's/.*target.object = "\([^"]*\)".*/\1/p' "$conf"
+  else pactl get-default-sink; fi
+}
+
+# Mögliche Ausgaben: je Karte die verfügbaren Profile mit Ausgang (ohne off/pro-audio).
+# Bluetooth: nur ein Eintrag je Gerät (aktives Profil, sonst das mit höchster Priorität).
+# Aktiv = die Karte, auf der der Ton gerade wirklich rausgeht.
+# Ausgabe: karte<TAB>profil<TAB>name<TAB>aktiv(1/0)
+ausgaben() {
+  local sink karte
+  sink=$(echte_ausgabe)
+  karte=$(pactl -f json list sinks 2>/dev/null | jq -r --arg s "$sink" '.[] | select(.name == $s) | .properties["device.name"] // empty')
+  pactl -f json list cards 2>/dev/null | jq -r --arg ak "$karte" '
+    .[] | . as $k
+    | ($k.properties["device.description"] // $k.name) as $kname
+    | [ $k.profiles | to_entries[]
+        | select(.value.sinks > 0 and .value.available and (.key | test("^(off|pro-audio)$") | not)) ]
+    | if ($k.name | startswith("bluez"))
+      then ([ .[] | select(.key == $k.active_profile) ] + (sort_by(-.value.priority))) | .[:1]
+      else . end
+    | .[]
+    | [ $k.name, .key,
+        ( if   (.key | test("Headphones|headset|Kopfh"; "i")) then "Kopfhörer"
+          elif (.key | test("Speaker"; "i"))                   then "Lautsprecher"
+          elif ($kname | test("HDMI"; "i"))                    then "HDMI"
+          elif ($k.name | startswith("bluez"))                 then $kname
+          else $kname end ),
+        (if $k.name == $ak and .key == $k.active_profile then 1 else 0 end) ] | @tsv'
+}
+
+anzeigen() {
+  local vol boost liste
+  vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
+  case "$vol" in *MUTED*) vol="stumm" ;; *) vol="$(awk '{printf "%d", $2 / 1.5 * 666 + 0.5}' <<< "$vol")" ;; esac
+  boost=$("$BOOST" status)
+  liste=$(ausgaben)
+  # Auswahl-Listen hier füllen: der Block unten läuft in einer Pipe (Unter-Shell)
+  karten=(); profile=()
+  while IFS=$'\t' read -r karte profil _; do [ -n "$karte" ] && { karten+=("$karte"); profile+=("$profil"); }; done <<< "$liste"
+  {
+    kopf "VOL" "$vol"
+    echo
+    printf '%sAUSGABE%s\n' "$GRAU" "$AUS"
+    local i=0 karte profil name aktiv farbe
+    while IFS=$'\t' read -r karte profil name aktiv; do
+      [ -n "$karte" ] || continue
+      i=$((i + 1))
+      farbe=$GRAU; [ "$aktiv" = 1 ] && farbe=$LILA
+      printf '%s%s %s%s%s\n' "$GRAU" "$i" "$farbe" "$name" "$AUS"
+    done <<< "$liste"
+    (( i == 0 )) && printf '%skeine Ausgabe%s\n' "$GRAU" "$AUS"
+    echo; linie
+    if [ "$boost" = an ]; then
+      printf '%s%-12s%s%s%s\n' "$GRAU" "bass-boost" "$FETT$LILA" "AN" "$AUS"
+    else
+      printf '%s%-12s%s%s\n' "$GRAU" "bass-boost" "aus" "$AUS"
+    fi
+    fuss "[1-9] ausgabe  [b] boost  [q]"
+  } | zeichnen
+}
+
+wechseln() {
+  local karte=$1 profil=$2 sink
+  pactl set-card-profile "$karte" "$profil"
+  for _ in $(seq 20); do
+    sink=$(pactl -f json list sinks 2>/dev/null | jq -r --arg k "$karte" \
+      '[.[] | select(.properties["device.name"] == $k)][0].name // empty')
+    [ -n "$sink" ] && break; sleep 0.1
+  done
+  [ -n "$sink" ] || return
+  if [ "$("$BOOST" status)" = an ]; then "$BOOST" ziel "$sink"; else pactl set-default-sink "$sink"; fi
+}
+
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 2 taste || continue
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    b) "$BOOST" umschalten ;;
+    [1-9]) n=$((taste - 1)); [ -n "${karten[$n]:-}" ] && wechseln "${karten[$n]}" "${profile[$n]}" ;;
+  esac
+done

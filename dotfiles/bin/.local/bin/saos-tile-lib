@@ -1,0 +1,25 @@
+# Gemeinsames für die Leisten-Kacheln (saos-net-tile, saos-bat-tile). Wird per source geladen.
+# Farben = SAOS-Tokens als Truecolor.
+LILA=$'\e[38;2;77;141;255m'; TEXT=$'\e[38;2;230;230;234m'; GRAU=$'\e[38;2;138;138;148m'
+TINTE=$'\e[38;2;42;42;48m'; FETT=$'\e[1m'; AUS=$'\e[0m'
+BREITE=46
+
+# balken <prozent> [breite] – Füllstand aus ━, gefüllt lila, Rest grid-ink
+balken() {
+  local p=${1:-0} b=${2:-$BREITE} n
+  n=$(( p * b / 100 )); (( n > b )) && n=$b
+  printf '%s' "$LILA"; printf '━%.0s' $(seq 1 "$n" 2>/dev/null)
+  printf '%s' "$TINTE"; (( b - n > 0 )) && printf '━%.0s' $(seq 1 $(( b - n )))
+  printf '%s' "$AUS"
+}
+# kopf <links> <rechts>
+kopf() { printf '%s%s%-*s%s%s\n' "$FETT$LILA" "$1" $(( BREITE - ${#1} - ${#2} )) "" "$TEXT$2" "$AUS"; }
+# zeile <label> <wert>
+# printf zählt Bytes, nicht Zeichen – Umlaute deshalb selbst auffüllen
+zeile() { printf '%s%s%*s%s%s\n' "$GRAU" "$1" $(( 12 - ${#1} )) "" "$TEXT" "$2$AUS"; }
+fuss() { printf '\n%s%s%s' "$GRAU" "$1" "$AUS"; }
+linie() { printf '%s' "$TINTE"; printf '─%.0s' $(seq 1 "$BREITE"); printf '%s\n' "$AUS"; }
+
+kachel_start() { printf '\e[?25l'; stty -echo 2>/dev/null; trap 'printf "\e[?25h"; stty echo 2>/dev/null' EXIT; }
+# Ganze Kachel ohne Flackern neu zeichnen: Inhalt von stdin
+zeichnen() { local s; s=$(cat); printf '\e[H%s\e[J' "$s"; }

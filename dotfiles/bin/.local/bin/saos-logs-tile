@@ -1,0 +1,971 @@
+#!/usr/bin/env python3
+"""saos-logs-tile sec|tec – offene Punkte aus ~/dev/update.logs als Terminal-Kachel.
+
+Meta+X = sec (Security, täglich), Meta+C = tec (update-tec + update-sync, wöchentlich).
+Gestartet über saos-logs (kitty-Fenster, Klasse saos-sec / saos-tec).
+
+Datenquelle: die Reports der Cloud-Läufe (nur gelesen). Offen/done, das du in der Kachel
+setzt, steht in update.logs/status.md; jede Änderung dort wird committet und gepusht.
+Test ohne Oberfläche: saos-logs-tile sec --dump
+"""
+import curses
+import datetime
+import os
+import re
+import subprocess
+import sys
+import threading
+import unicodedata
+from pathlib import Path
+
+LOGS = Path(os.environ.get("UPDATE_LOGS", Path.home() / "dev" / "update.logs"))
+STATUS = LOGS / "status.md"
+GH = "https://github.com/Saos-EBB"
+TODAY = datetime.date.today().isoformat()
+
+TOKEN_RE = re.compile(r"(CVE-\d{4}-\d+|GHSA(?:-[0-9a-z]{4}){3}|EOL-[\w.-]+)(@[\w-]+)?", re.I)
+LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]+)\)")
+URL_RE = re.compile(r"https?://[^\s)|>`]+")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+# ───────────────────────── Markdown lesen ─────────────────────────
+
+def plain(s):
+    s = LINK_RE.sub(r"\1", s)
+    return s.replace("`", "").replace("**", "").strip()
+
+
+def find_urls(s):
+    out = [u for _, u in LINK_RE.findall(s) if u.startswith("http")]
+    out += URL_RE.findall(LINK_RE.sub("", s))
+    seen, res = set(), []
+    for u in out:
+        if u not in seen:
+            seen.add(u)
+            res.append(u)
+    return res
+
+
+def tables(text):
+    """(abschnitt, kopf, zellen) für jede Tabellenzeile."""
+    section, head = "", None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section, head = plain(line[3:]), None
+            continue
+        if not line.startswith("|"):
+            head = None
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if head is None:
+            head = [plain(c).lower() for c in cells]
+        elif set("".join(cells)) <= set("-: "):
+            continue
+        else:
+            yield section, head, cells
+
+
+def section_lines(text, title):
+    """Listenzeilen ('- …') unter '## <title>…'; None wenn der Abschnitt fehlt."""
+    m = re.search(r"^## " + re.escape(title) + r".*$", text, re.M)
+    if not m:
+        return None
+    out = []
+    for line in text[m.end():].splitlines():
+        if line.startswith("## "):
+            break
+        if line.startswith("- "):
+            out.append(line[2:].strip())
+    return out
+
+
+def tokens(s):
+    toks = {m.group(1).upper() for m in TOKEN_RE.finditer(s)}
+    if not toks:
+        toks = {slug(s)}
+    return toks
+
+
+def slug(s):
+    s = plain(s).split(" (")[0].split(" – ")[0]
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def id_key(s):
+    m = TOKEN_RE.search(s)
+    return (m.group(1).upper() + (m.group(2) or "")) if m else slug(s)
+
+
+def reports():
+    """(datum, repo, art, pfad) chronologisch; art = sec | tec | sync."""
+    out = []
+    if not LOGS.is_dir():
+        return out
+    for d in sorted(p for p in LOGS.iterdir() if p.is_dir() and DATE_RE.fullmatch(p.name)):
+        for f in sorted(d.glob("*.md")):
+            n = f.stem
+            if n.endswith("-update-tec"):
+                out.append((d.name, n[:-11], "tec", f))
+            elif n.endswith("-update-sync"):
+                out.append((d.name, n[:-12], "sync", f))
+            else:
+                out.append((d.name, n, "sec", f))
+    return out
+
+
+class Item:
+    def __init__(self, key, kind, repo, title):
+        self.key, self.kind, self.repo, self.title = key, kind, repo, title
+        self.toks = set()
+        self.rank = 9          # Sortierung: kleiner = dringender
+        self.mark = ""         # Farbe/Stufe: red orange yellow lila grey
+        self.label = ""
+        self.state = "open"    # laut Report: open | fixed
+        self.seen = ""         # erstmals gemeldet
+        self.fixed = ""        # laut Report erledigt am
+        self.fixed_in = ""     # Report, der es als erledigt führt
+        self.fix_hint = ""     # vorgeschlagener Fix-Link
+        self.report = ""       # letzter Report mit dem Punkt
+        self.detail = []       # (feld, wert)
+        self.links = []
+        # aus status.md
+        self.user = None       # None | done | offen
+        self.marked = ""
+        self.user_fixed = ""
+        self.link = ""
+
+    # wirksamer Zustand
+    @property
+    def done(self):
+        if self.user == "done":
+            return True
+        if self.user == "offen":
+            return False
+        return self.state == "fixed"
+
+    @property
+    def regressed(self):
+        """Als done gemerkt, aber ein späterer Report führt es weiter offen."""
+        return (self.user == "done" and self.state == "open" and self.marked
+                and self.report_date > self.marked)
+
+    @property
+    def report_date(self):
+        m = DATE_RE.search(self.report)
+        return m.group(0) if m else ""
+
+    @property
+    def fix_link(self):
+        return self.link or self.fix_hint
+
+    def fix_date(self):
+        return self.user_fixed or self.fixed
+
+
+SEC_LEVEL = (("🔴", 0, "red", "kritisch"), ("🟠", 1, "orange", "fix da"), ("🟡", 2, "yellow", "beobachten"))
+
+
+def sec_level(it, s):
+    for emo, rank, mark, label in SEC_LEVEL:
+        if emo in s:
+            it.rank, it.mark, it.label = rank, mark, label
+            return
+
+
+def pr_hint(text, repo):
+    m = re.search(r"Merge PR #(\d+)", text)
+    return f"{GH}/{repo}/pull/{m.group(1)}" if m else ""
+
+
+def load_sec():
+    items, by_repo = {}, {}
+    for date, repo, kind, path in reports():
+        if kind != "sec":
+            continue
+        text = path.read_text(errors="replace")
+        rel = str(path.relative_to(LOGS))
+        hint = pr_hint(text, repo)
+        repo_items = by_repo.setdefault(repo, [])
+        touched, fixed_now = set(), set()
+
+        def fix(it):
+            if it.state != "fixed":
+                it.state, it.fixed, it.fixed_in = "fixed", date, rel
+                it.fix_hint = it.fix_hint or hint
+            fixed_now.add(it.key)
+
+        for section, head, cells in tables(text):
+            if not head or head[0] != "stufe" or len(cells) < 2:
+                continue
+            stufe, idcell = cells[0], cells[1]
+            toks = tokens(idcell)
+            if "✅" in stufe:
+                hit = [i for i in repo_items if i.toks & toks and i.state == "open"]
+                for i in hit:
+                    fix(i)
+                    i.report = rel
+                if hit:
+                    continue
+            key = f"sec:{repo}:{id_key(idcell)}"
+            it = items.get(key)
+            if it is None or it.key in touched:
+                cand = [i for i in repo_items if i.toks & toks and i.key not in touched]
+                it = it if it is not None and it.key not in touched else (cand[0] if cand else None)
+            if it is None:
+                it = Item(key, "sec", repo, plain(idcell))
+                it.seen = date
+                items[key] = it
+                repo_items.append(it)
+            it.toks |= toks
+            names = head + [""] * (len(cells) - len(head))
+            it.detail = [(names[n] or f"spalte {n}", plain(c)) for n, c in enumerate(cells)]
+            it.links = find_urls(" ".join(cells[2:]))
+            comp = plain(cells[2]) if len(cells) > 2 else ""
+            it.title = plain(idcell)
+            it.sub = comp
+            it.report = rel
+            if "✅" in stufe:
+                sec_level(it, stufe.split("war")[-1])
+                fix(it)
+            else:
+                sec_level(it, stufe)
+                it.state = "open"
+            touched.add(it.key)
+
+        lines = section_lines(text, "Weiterhin offen")
+        if lines is not None:
+            for line in lines:
+                if plain(line).lower().startswith(("keine", "– keine")):
+                    continue
+                parts = line.split(" – ")
+                toks = tokens(parts[0])
+                cand = [i for i in repo_items if i.toks & toks
+                        and not (i.key in fixed_now and not toks >= i.toks)]
+                cand.sort(key=lambda i: -len(i.toks & toks))
+                if cand:
+                    it = cand[0]
+                else:
+                    it = Item(f"sec:{repo}:{id_key(parts[0])}", "sec", repo, plain(parts[0]))
+                    it.toks = toks
+                    it.sub = ""
+                    sm = re.search(r"seit (\d{4}-\d{2}-\d{2})", line)
+                    it.seen = sm.group(1) if sm else date
+                    it.detail = [("eintrag", plain(line))]
+                    items[it.key] = it
+                    repo_items.append(it)
+                sec_level(it, line)
+                it.state, it.fixed, it.fixed_in = "open", "", ""
+                it.report = rel
+                touched.add(it.key)
+            for it in repo_items:
+                if it.state == "open" and it.key not in touched:
+                    fix(it)
+    return list(items.values())
+
+
+def load_tec():
+    items = {}
+    latest = {}  # repo -> datum des neuesten tec-Reports
+    for date, repo, kind, path in reports():
+        if kind != "tec":
+            continue
+        text = path.read_text(errors="replace")
+        rel = str(path.relative_to(LOGS))
+        hint = pr_hint(text, repo)
+        latest[repo] = date
+        present = set()
+        for section, head, cells in tables(text):
+            if not head or head[0] != "komponente" or len(cells) < 6:
+                continue
+            col = {h: n for n, h in enumerate(head)}
+            empf = plain(cells[col.get("empfehlung", 5)])
+            if "jetzt" in empf:
+                kind_ = "jetzt"
+            elif "planen" in empf:
+                kind_ = "planen"
+            else:
+                continue
+            urgent = "⚠" in empf or "⚠" in cells[0]
+            name = plain(cells[0]).replace("⚠", "").strip()
+            short = name.split(" (")[0].strip()
+            key = f"tec:{repo}:{section}:{short}:{kind_}"
+            it = items.get(key)
+            if it is None:
+                it = items[key] = Item(key, "tec", repo, short)
+                it.seen = date
+            ist = plain(cells[col.get("ist", 1)])
+            neu = plain(cells[col.get("neueste", 2)])
+            it.sub = f"{ist} → {neu}"
+            it.title = short
+            it.detail = [("abschnitt", section)] + [(h, plain(c)) for h, c in zip(head, cells)]
+            it.links = find_urls(" ".join(cells))
+            it.report = rel
+            it.state, it.fixed = "open", ""
+            if urgent:
+                it.rank, it.mark, it.label = 0, "orange", "⚠ jetzt"
+            elif kind_ == "jetzt":
+                it.rank, it.mark, it.label = 1, "lila", "jetzt"
+            else:
+                it.rank, it.mark, it.label = 2, "grey", "planen"
+            it._hint = hint
+            present.add(key)
+        for it in items.values():
+            if it.repo == repo and it.key not in present and it.state == "open":
+                it.state, it.fixed, it.fixed_in = "fixed", date, rel
+                it.fix_hint = getattr(it, "_hint", "") or hint
+    return list(items.values()) + load_sync()
+
+
+def load_sync():
+    by_date = {}
+    for date, repo, kind, path in reports():
+        if kind == "sync":
+            by_date.setdefault(date, []).append((repo, path))
+    if not by_date:
+        return []
+    items = {}
+    dates = sorted(by_date)
+    for date in dates:
+        present = set()
+        facts, missing = {}, []
+        for repo, path in by_date[date]:
+            text = path.read_text(errors="replace")
+            if "facts.md fehlt" in text:
+                missing.append(repo)
+            for section, head, cells in tables(text):
+                if head[:1] != ["fakt"] or len(cells) < 3:
+                    continue
+                facts.setdefault(plain(cells[0]), {})[(plain(cells[1]), plain(cells[2]))] = str(
+                    path.relative_to(LOGS))
+        for fakt, rows in facts.items():
+            key = f"sync:{fakt}"
+            it = items.get(key) or Item(key, "sync", "sync", fakt)
+            if key not in items:
+                it.seen = date
+                items[key] = it
+            werte = []
+            for (_, w) in rows:
+                w = w.split(" (")[0]
+                if w not in werte:
+                    werte.append(w)
+            it.sub = " ≠ ".join(werte)
+            it.detail = [("fakt", fakt)] + [(w, wo) for (wo, w) in rows]
+            it.report = next(iter(rows.values()))
+            it.rank, it.mark, it.label = 3, "grey", "sync"
+            it.state, it.fixed = "open", ""
+            present.add(key)
+        if missing:
+            key = "sync:facts.md"
+            it = items.get(key) or Item(key, "sync", "sync", "facts.md fehlt")
+            if key not in items:
+                it.seen = date
+                items[key] = it
+            it.sub = f"{len(missing)} Repos · lokal /update-sync init"
+            it.detail = [("fehlt in", ", ".join(sorted(missing)))]
+            it.report = str(by_date[date][0][1].relative_to(LOGS))
+            it.rank, it.mark, it.label = 3, "grey", "sync"
+            it.state, it.fixed = "open", ""
+            present.add(key)
+        for it in items.values():
+            if it.key not in present and it.state == "open":
+                it.state, it.fixed = "fixed", date
+    return list(items.values())
+
+
+# ───────────────────────── status.md ─────────────────────────
+
+STATUS_HEAD = """# Status – offen / done
+
+Gepflegt von der Kachel `saos-logs-tile` (Meta+X sec, Meta+C tec). Die Cloud-Läufe lesen und schreiben diese Datei nicht.
+Spalten: erkannt = erstmals im Report · gemerkt = als done/offen markiert · fixed = laut Report erledigt bzw. beim Markieren.
+
+| key | status | erkannt | gemerkt | fixed | link |
+|---|---|---|---|---|---|
+"""
+
+
+def read_status():
+    rows = {}
+    if not STATUS.exists():
+        return rows
+    for line in STATUS.read_text(errors="replace").splitlines():
+        if not line.startswith("| ") or line.startswith("| key ") or line.startswith("|---"):
+            continue
+        c = [x.strip() for x in line.strip().strip("|").split("|")]
+        if len(c) >= 6:
+            rows[c[0]] = {"status": c[1], "erkannt": c[2], "gemerkt": c[3],
+                          "fixed": c[4], "link": "" if c[5] in ("", "–") else c[5]}
+    return rows
+
+
+def write_status(rows):
+    out = [STATUS_HEAD.rstrip("\n")]
+    for key in sorted(rows):
+        r = rows[key]
+        out.append("| " + " | ".join([key, r["status"], r["erkannt"] or "–", r["gemerkt"] or "–",
+                                      r["fixed"] or "–", r["link"] or "–"]) + " |")
+    STATUS.write_text("\n".join(out) + "\n")
+
+
+def apply_status(items):
+    rows = read_status()
+    for it in items:
+        r = rows.get(it.key)
+        if r:
+            it.user, it.marked, it.link = r["status"], r["gemerkt"], r["link"]
+            it.user_fixed = "" if r["fixed"] == "–" else r["fixed"]
+    return rows
+
+
+def load(mode):
+    items = load_sec() if mode == "sec" else load_tec()
+    apply_status(items)
+    return items
+
+
+# ───────────────────────── git ─────────────────────────
+
+def git(*args):
+    r = subprocess.run(["git", "-C", str(LOGS), *args], capture_output=True, text=True, timeout=60)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+class Sync:
+    """git pull / commit+push im Hintergrund; msg landet in der Statuszeile."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.msg = ""
+        self.changed = False  # nach pull neu laden
+
+    def _run(self, fn):
+        threading.Thread(target=fn, daemon=True).start()
+
+    def pull(self):
+        def job():
+            with self.lock:
+                self.msg = "pull …"
+                code, out = git("pull", "--rebase", "--quiet")
+                self.msg = "pull ok" if code == 0 else "pull fehlgeschlagen: " + out.splitlines()[-1][:60]
+                self.changed = True
+        self._run(job)
+
+    def push(self, message):
+        def job():
+            with self.lock:
+                self.msg = "commit …"
+                code, out = git("add", "status.md")
+                if code == 0:
+                    code, out = git("commit", "--quiet", "-m", message, "--", "status.md")
+                if code != 0:
+                    self.msg = "commit fehlgeschlagen: " + out.splitlines()[-1][:60]
+                    return
+                self.msg = "push …"
+                code, out = git("pull", "--rebase", "--quiet")
+                if code == 0:
+                    code, out = git("push", "--quiet", "origin", "HEAD:main")
+                self.msg = ("gepusht " + datetime.datetime.now().strftime("%H:%M")) if code == 0 \
+                    else "push fehlgeschlagen: " + out.splitlines()[-1][:60]
+        self._run(job)
+
+
+def open_url(url):
+    if url:
+        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
+# ───────────────────────── Oberfläche ─────────────────────────
+
+def width(s):
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1
+               for ch in s)
+
+
+def clip(s, w):
+    if w <= 0:
+        return ""
+    if width(s) <= w:
+        return s + " " * (w - width(s))
+    out, n = "", 0
+    for ch in s:
+        cw = width(ch)
+        if n + cw > w - 1:
+            break
+        out += ch
+        n += cw
+    return out + "…" + " " * (w - n - 1)
+
+
+COLORS = {  # SAOS-Tokens + Stufenfarben
+    "bg": "0b0b0d", "text": "e6e6ea", "muted": "8a8a94", "lila": "4d8dff", "ink": "2a2a30",
+    "red": "ff4d6d", "orange": "ff9f43", "yellow": "f5d547", "grey": "8a8a94", "sel": "1a0f20",
+}
+PAIRS = {}
+
+
+def init_colors():
+    curses.start_color()
+    curses.use_default_colors()
+    fallback = {"bg": -1, "text": 255, "muted": 245, "lila": 171, "ink": 53, "red": 204,
+                "orange": 215, "yellow": 221, "grey": 245, "sel": 53}
+    num = {}
+    if curses.can_change_color() and curses.COLORS >= 256:
+        for n, (name, hx) in enumerate(COLORS.items()):
+            idx = 200 + n
+            curses.init_color(idx, *(int(hx[i:i + 2], 16) * 1000 // 255 for i in (0, 2, 4)))
+            num[name] = idx
+        num["bg"] = -1
+    else:
+        num = fallback
+    p = 1
+    for name in ("text", "muted", "lila", "ink", "red", "orange", "yellow", "grey"):
+        curses.init_pair(p, num[name], -1)
+        PAIRS[name] = curses.color_pair(p)
+        p += 1
+        curses.init_pair(p, num[name], num["sel"])
+        PAIRS[name + "_sel"] = curses.color_pair(p)
+        p += 1
+    curses.init_pair(p, num["bg"] if num["bg"] != -1 else 0, num["lila"])
+    PAIRS["bar"] = curses.color_pair(p)
+
+
+def col(name, sel=False):
+    return PAIRS.get(name + ("_sel" if sel else ""), 0)
+
+
+class Tile:
+    def __init__(self, scr, mode):
+        self.scr, self.mode = scr, mode
+        self.sync = Sync()
+        self.items = []
+        self.sel = 0
+        self.top = 0
+        self.repo_filter = None
+        self.text_filter = ""
+        self.note = ""
+        self.reload()
+        self.sync.pull()
+
+    # Daten
+    def reload(self):
+        key = self.current().key if self.rows() else None
+        self.items = load(self.mode)
+        self.select(key)
+
+    def repos(self):
+        return sorted({i.repo for i in self.items}, key=str.lower)
+
+    def visible(self):
+        out = []
+        for i in self.items:
+            if self.repo_filter and i.repo != self.repo_filter:
+                continue
+            if self.text_filter and self.text_filter.lower() not in (
+                    f"{i.repo} {i.title} {i.sub} {i.label}".lower()):
+                continue
+            out.append(i)
+        return out
+
+    def rows(self):
+        vis = self.visible()
+        opened = sorted([i for i in vis if not i.done or i.regressed],
+                        key=lambda i: (not i.regressed, i.rank, i.repo.lower(), i.title.lower()))
+        done = sorted([i for i in vis if i.done and not i.regressed],
+                      key=lambda i: (i.fix_date() or i.marked or ""), reverse=True)
+        self._split = len(opened)
+        return opened + done
+
+    def current(self):
+        r = self.rows()
+        return r[min(self.sel, len(r) - 1)] if r else None
+
+    def select(self, key):
+        r = self.rows()
+        if key:
+            for n, i in enumerate(r):
+                if i.key == key:
+                    self.sel = n
+                    return
+        self.sel = min(self.sel, max(0, len(r) - 1))
+
+    # Status setzen
+    def toggle(self):
+        it = self.current()
+        if not it:
+            return
+        rows = read_status()
+        if it.done and not it.regressed:
+            rows[it.key] = {"status": "offen", "erkannt": it.seen, "gemerkt": TODAY,
+                            "fixed": "", "link": it.link}
+            msg = f"status: {it.key} wieder offen"
+        else:
+            link = self.prompt("link zum fix: ", it.fix_link)
+            if link is None:
+                return
+            rows[it.key] = {"status": "done", "erkannt": it.seen, "gemerkt": TODAY,
+                            "fixed": it.fixed or TODAY, "link": link.strip()}
+            msg = f"status: {it.key} done"
+        write_status(rows)
+        self.sync.push(msg)
+        pos = self.sel
+        self.items = load(self.mode)
+        self.sel = min(pos, max(0, len(self.rows()) - 1))
+
+    def edit_link(self):
+        it = self.current()
+        if not it or not it.done:
+            self.note = "link nur bei done-Punkten"
+            return
+        link = self.prompt("link zum fix: ", it.fix_link)
+        if link is None:
+            return
+        rows = read_status()
+        r = rows.get(it.key) or {"status": "done", "erkannt": it.seen, "gemerkt": TODAY,
+                                 "fixed": it.fixed or TODAY, "link": ""}
+        r["link"] = link.strip()
+        rows[it.key] = r
+        write_status(rows)
+        self.sync.push(f"status: {it.key} link")
+        self.reload()
+
+    # Eingabezeile unten
+    def prompt(self, label, value=""):
+        h, w = self.scr.getmaxyx()
+        buf = list(value)
+        pos = len(buf)
+        curses.curs_set(1)
+        try:
+            while True:
+                text = "".join(buf)
+                off = max(0, pos - (w - len(label) - 2))
+                self.scr.addstr(h - 1, 0, clip(label + text[off:], w - 1), col("lila"))
+                self.scr.move(h - 1, min(w - 2, len(label) + pos - off))
+                self.scr.refresh()
+                k = self.key()
+                if k in ("\n", "\r", curses.KEY_ENTER):
+                    return text
+                if k == "\x1b":
+                    return None
+                if k in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                    if pos:
+                        del buf[pos - 1]
+                        pos -= 1
+                elif k == curses.KEY_DC:
+                    if pos < len(buf):
+                        del buf[pos]
+                elif k == curses.KEY_LEFT:
+                    pos = max(0, pos - 1)
+                elif k == curses.KEY_RIGHT:
+                    pos = min(len(buf), pos + 1)
+                elif k in (curses.KEY_HOME, "\x01"):
+                    pos = 0
+                elif k in (curses.KEY_END, "\x05"):
+                    pos = len(buf)
+                elif k == "\x15":  # Strg+U
+                    buf, pos = [], 0
+                elif isinstance(k, str) and k.isprintable():
+                    buf.insert(pos, k)
+                    pos += 1
+        finally:
+            curses.curs_set(0)
+
+    # Zeichnen
+    def counts(self):
+        open_ = [i for i in self.items if not i.done or i.regressed]
+        if self.mode == "sec":
+            parts = [("red", "krit", 0), ("orange", "fix da", 1), ("yellow", "beob.", 2)]
+            return [(c, f"● {sum(1 for i in open_ if i.rank == r)} {n}") for c, n, r in parts]
+        parts = [("orange", "⚠ jetzt", 0), ("lila", "jetzt", 1), ("grey", "planen", 2), ("grey", "sync", 3)]
+        return [(c, f"● {sum(1 for i in open_ if i.rank == r)} {n}") for c, n, r in parts]
+
+    def draw(self):
+        scr = self.scr
+        scr.erase()
+        h, w = scr.getmaxyx()
+        if h < 8 or w < 40:
+            scr.addstr(0, 0, "zu klein"[: w - 1])
+            return
+        rows = self.rows()
+        cmd = "sec --offen" if self.mode == "sec" else "update-tec --weekly"
+        filt = f" --repo {self.repo_filter}" if self.repo_filter else ""
+        filt += f" | grep '{self.text_filter}'" if self.text_filter else ""
+        # Zeile 0: Prompt
+        x = 0
+        for txt, c in (("saos", "lila"), ("@", "muted"), ("update.logs", "text"), (" ~ $ ", "muted"),
+                       (cmd + filt, "text")):
+            if x < w - 1:
+                scr.addstr(0, x, txt[: w - 1 - x], col(c))
+                x += width(txt)
+        # Zeile 1: Zähler
+        x = 2
+        for c, txt in self.counts():
+            if x + width(txt) < w - 1:
+                scr.addstr(1, x, txt, col(c))
+            x += width(txt) + 3
+        newest = max((i.report_date for i in self.items), default="")
+        right = f"stand {newest}" if newest else "keine reports"
+        if x + len(right) < w - 1:
+            scr.addstr(1, w - 1 - len(right), right, col("muted"))
+
+        # Liste
+        top_y, bot_y = 3, h - 2
+        view = bot_y - top_y
+        split = self._split
+        # Kopfzeile OFFEN bleibt oben stehen (gepinnt)
+        lines = []  # (art, payload)
+        lines.append(("head", f"OFFEN ({split})"))
+        for n, it in enumerate(rows):
+            if n == split:
+                lines.append(("gap", ""))
+                lines.append(("head", f"DONE ({len(rows) - split})"))
+            lines.append(("item", n))
+        if not rows:
+            lines.append(("empty", "nichts gefunden" if self.items else f"keine Reports in {LOGS}"))
+        sel_line = next((k for k, (a, p) in enumerate(lines) if a == "item" and p == self.sel), 0)
+        if sel_line < self.top + 1:
+            self.top = max(0, sel_line - 1)
+        if sel_line >= self.top + view:
+            self.top = sel_line - view + 1
+        self.top = max(0, min(self.top, max(0, len(lines) - view)))
+
+        repo_w = min(18, max([len(i.repo) for i in self.items] + [6]))
+        for k in range(view):
+            li = self.top + k
+            y = top_y + k
+            if li >= len(lines):
+                break
+            kind, p = lines[li]
+            if k == 0 and li > 0 and self.sel < split:
+                kind, p = "head", f"OFFEN ({split})"  # gepinnt
+            if kind == "head":
+                lab = f"── {p} "
+                scr.addstr(y, 0, (lab + "─" * w)[: w - 1], col("lila" if p.startswith("OFFEN") else "muted"))
+            elif kind == "empty":
+                scr.addstr(y, 2, clip(p, w - 3), col("muted"))
+            elif kind == "item":
+                self.draw_item(y, w, rows[p], p == self.sel, p >= split, repo_w)
+        if len(lines) > view:
+            pct = f" {self.top + 1}-{min(len(lines), self.top + view)}/{len(lines)} "
+            scr.addstr(top_y - 1, max(0, w - 1 - len(pct)), pct, col("muted"))
+
+        # Fuß
+        keys = "↑↓ wählen  ←→ repo  ␣ done/offen  ⏎ details  o link  e link ändern  / suchen  r neu  q zu"
+        status = self.note or self.sync.msg
+        scr.addstr(h - 1, 0, clip(keys, max(0, w - 1 - len(status) - 2)), col("muted"))
+        if status:
+            scr.addstr(h - 1, max(0, w - 1 - len(status)), status[: w - 1], col("lila"))
+
+    def draw_item(self, y, w, it, sel, done, repo_w):
+        scr = self.scr
+        x = 0
+        attr_sel = sel
+
+        def put(txt, c, bold=False):
+            nonlocal x
+            if x >= w - 1:
+                return
+            t = txt if width(txt) <= w - 1 - x else clip(txt, w - 1 - x)
+            a = col(c, attr_sel) | (curses.A_BOLD if bold else 0)
+            scr.addstr(y, x, t, a)
+            x += width(t)
+
+        put("> " if sel else "  ", "lila", True)
+        if it.regressed:
+            put("[!] ", "red", True)
+        else:
+            put("[x] " if done else "[ ] ", "muted" if done else "text")
+        put("● ", it.mark or "grey")
+        put(clip(it.repo, repo_w) + "  ", "muted" if done else "lila")
+        tcol = "muted" if done else "text"
+        title_w = max(10, min(46, (w - x) // 2))
+        put(clip(it.title, title_w) + "  ", tcol, sel and not done)
+        if done:
+            link = it.fix_link
+            when = it.fix_date()
+            tail = f"fixed {when}" if when else "done"
+            if it.user is None:
+                tail += " (auto)"
+            if link:
+                tail += f" → {short_link(link)}"
+            put(tail, "lila" if link else "muted")
+        else:
+            extra = it.sub
+            if it.regressed:
+                extra = f"als done gemerkt {it.marked}, Report {it.report_date} noch offen · " + extra
+            put(extra, "muted")
+        if sel:
+            # Rest der Zeile hinterlegen
+            if x < w - 1:
+                scr.addstr(y, x, " " * (w - 1 - x), col("text", True))
+
+    def details(self):
+        it = self.current()
+        if not it:
+            return
+        top = 0
+        while True:
+            scr = self.scr
+            scr.erase()
+            h, w = scr.getmaxyx()
+            lines = []
+            lines.append(("lila", f"{it.repo} · {it.title}"))
+            lines.append(("muted", f"{it.label} · {'done' if it.done else 'offen'} · key {it.key}"))
+            lines.append(("ink", "─" * (w - 1)))
+            for k, v in it.detail:
+                for n, part in enumerate(wrap(v, w - 22)):
+                    lines.append(("text", f"{(k if n == 0 else ''):<20}  {part}"))
+            lines.append(("ink", "─" * (w - 1)))
+            info = [("erkannt", it.seen), ("report", it.report), ("laut report fixed", it.fixed),
+                    ("fixed in", it.fixed_in), ("status.md", it.user or "–"),
+                    ("gemerkt", it.marked), ("fix-link", it.fix_link)]
+            for k, v in info:
+                if v:
+                    for n, part in enumerate(wrap(v, w - 22)):
+                        lines.append(("muted" if n or k != "fix-link" else "lila",
+                                      f"{(k if n == 0 else ''):<20}  {part}"))
+            links = ([it.fix_link] if it.fix_link else []) + [u for u in it.links if u != it.fix_link]
+            if links:
+                lines.append(("ink", "─" * (w - 1)))
+                for n, u in enumerate(links[:9], 1):
+                    lines.append(("lila", f"[{n}] {u}"))
+            view = h - 2
+            top = max(0, min(top, max(0, len(lines) - view)))
+            for k in range(view):
+                if top + k >= len(lines):
+                    break
+                c, t = lines[top + k]
+                scr.addstr(k, 0, clip(t, w - 1), col(c))
+            scr.addstr(h - 1, 0, clip("↑↓ scrollen  1-9 link öffnen  ␣ done/offen  ⏎/esc/q zurück", w - 1),
+                       col("muted"))
+            scr.refresh()
+            k = self.key()
+            if k in ("q", "\x1b", "\n", "\r", curses.KEY_ENTER, curses.KEY_LEFT, "h"):
+                return
+            if k in (curses.KEY_DOWN, "j"):
+                top += 1
+            elif k in (curses.KEY_UP, "k"):
+                top -= 1
+            elif k == curses.KEY_NPAGE:
+                top += view
+            elif k == curses.KEY_PPAGE:
+                top -= view
+            elif k == " ":
+                self.toggle()
+                it = next((i for i in self.items if i.key == it.key), it)
+            elif isinstance(k, str) and k.isdigit() and 1 <= int(k) <= len(links):
+                open_url(links[int(k) - 1])
+
+    def key(self):
+        """Taste lesen; der 500-ms-Timeout (für Statuszeile/Pull) zählt nicht als Taste."""
+        while True:
+            try:
+                return self.scr.get_wch()
+            except curses.error:
+                if self.sync.changed:
+                    return curses.KEY_RESIZE
+
+    def run(self):
+        curses.curs_set(0)
+        self.scr.timeout(500)
+        self.scr.keypad(True)
+        while True:
+            if self.sync.changed:
+                self.sync.changed = False
+                self.reload()
+            self.draw()
+            self.scr.refresh()
+            try:
+                k = self.key()
+            except curses.error:
+                continue
+            self.note = ""
+            n = len(self.rows())
+            h = self.scr.getmaxyx()[0]
+            if k in ("q", "\x1b"):
+                return
+            elif k in (curses.KEY_DOWN, "j"):
+                self.sel = min(n - 1, self.sel + 1)
+            elif k in (curses.KEY_UP, "k"):
+                self.sel = max(0, self.sel - 1)
+            elif k == curses.KEY_NPAGE:
+                self.sel = min(n - 1, self.sel + h - 6)
+            elif k == curses.KEY_PPAGE:
+                self.sel = max(0, self.sel - (h - 6))
+            elif k in (curses.KEY_HOME, "g"):
+                self.sel = 0
+            elif k in (curses.KEY_END, "G"):
+                self.sel = max(0, n - 1)
+            elif k == "\t":  # zwischen OFFEN und DONE springen
+                self.sel = self._split if self.sel < self._split and self._split < n else 0
+            elif k in (curses.KEY_LEFT, curses.KEY_RIGHT, "h", "l"):
+                rs = [None] + self.repos()
+                i = rs.index(self.repo_filter) if self.repo_filter in rs else 0
+                i = (i + (1 if k in (curses.KEY_RIGHT, "l") else -1)) % len(rs)
+                self.repo_filter, self.sel, self.top = rs[i], 0, 0
+            elif k == " ":
+                self.toggle()
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                self.details()
+            elif k == "o":
+                it = self.current()
+                if it:
+                    url = it.fix_link if it.done and it.fix_link else (it.links[0] if it.links else "")
+                    if url:
+                        open_url(url)
+                    else:
+                        self.note = "kein link"
+            elif k == "e":
+                self.edit_link()
+            elif k == "/":
+                t = self.prompt("/", self.text_filter)
+                if t is not None:
+                    self.text_filter, self.sel, self.top = t.strip(), 0, 0
+            elif k == "r":
+                self.sync.pull()
+            elif k == curses.KEY_RESIZE:
+                pass
+
+
+def short_link(u):
+    m = re.match(r"https?://github\.com/[^/]+/([^/]+)/(pull|commit|issues)/(\w+)", u)
+    if m:
+        return f"{m.group(1)} {'PR #' if m.group(2) == 'pull' else '#' if m.group(2) == 'issues' else ''}" \
+               f"{m.group(3)[:7] if m.group(2) == 'commit' else m.group(3)}"
+    return re.sub(r"^https?://", "", u)
+
+
+def wrap(s, w):
+    import textwrap
+    return textwrap.wrap(s, max(10, w)) or [""]
+
+
+def dump(mode):
+    items = load(mode)
+    for it in sorted(items, key=lambda i: (i.done, i.rank, i.repo)):
+        st = "DONE" if it.done else "OPEN"
+        extra = f" fixed {it.fix_date()} {it.fix_link}" if it.done else f" {it.sub}"
+        print(f"{st} {it.label:<10} {it.repo:<18} {it.title[:50]:<50}{extra[:90]}  [{it.key}]")
+    print(f"{sum(not i.done for i in items)} offen / {sum(i.done for i in items)} done")
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "sec"
+    if mode not in ("sec", "tec"):
+        print("Nutzung: saos-logs-tile sec|tec [--dump]", file=sys.stderr)
+        sys.exit(1)
+    if "--dump" in sys.argv:
+        dump(mode)
+        return
+    os.environ.setdefault("ESCDELAY", "25")
+
+    def run(scr):
+        init_colors()
+        Tile(scr, mode).run()
+
+    curses.wrapper(run)
+
+
+if __name__ == "__main__":
+    main()

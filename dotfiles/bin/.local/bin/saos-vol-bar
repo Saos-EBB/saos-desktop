@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Waybar custom/vol: „VOL 333“ (intern 0–150 %, angezeigt 0–666), bei jeder Änderung 1,5 s Klasse „aktiv“ (leuchtet lila wie beim Hover).
+# Hört auf pactl subscribe statt zu pollen. Ausgabe je Zeile als JSON (return-type json).
+set -u
+LEUCHT=1.5
+
+text() {
+  local v; v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
+  case "$v" in *MUTED*) echo "VOL —" ;; "") echo "VOL —" ;; *) awk '{printf "VOL %d", $2 / 1.5 * 666 + 0.5}' <<< "$v" ;; esac
+}
+zeigen() { printf '{"text":"%s","class":"%s"}\n' "$1" "$2"; }
+
+letzt=$(text); zeigen "$letzt" ""
+warte=""
+while true; do
+  if IFS= read -r ${warte:+-t "$warte"} zeile; then
+    case "$zeile" in *"on sink"*|*"on server"*) ;; *) continue ;; esac
+    neu=$(text)
+    [ "$neu" = "$letzt" ] && continue
+    letzt=$neu; zeigen "$letzt" "aktiv"; warte=$LEUCHT
+  else
+    [ -n "$warte" ] || exit 0            # pactl subscribe beendet
+    zeigen "$letzt" ""; warte=""
+  fi
+done < <(LC_ALL=C pactl subscribe 2>/dev/null)   # englisch: „on sink“, nicht „auf Ziel“

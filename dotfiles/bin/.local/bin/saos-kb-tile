@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# KBD-Kachel (über saos-tile, Ring Platz 7): Farben der Razer-Tastatur über kb-rgb.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+RGB="$HOME/.local/bin/kb-rgb"
+# Letzte Wahl; die Tastatur selbst lässt sich nicht auslesen
+STAND="$XDG_RUNTIME_DIR/saos-kb-modus"
+
+# name:hex (ohne hex = Effekt von kb-rgb)
+MODI=(pink: bunt: viz: ozk: finger: blau:6ebeff "weiß:ffffff" aus:000000)
+PINK_GRUND=550000  # Startfarbe für Modus 1
+
+verbunden() { grep -qs 'HID_ID=0003:00001532:00000A24' /sys/class/hidraw/hidraw*/device/uevent; }
+
+feld() {  # feld <hex> – Farbfeld in der echten Farbe
+  printf '\e[38;2;%d;%d;%dm████%s' "0x${1:0:2}" "0x${1:2:2}" "0x${1:4:2}" "$AUS"
+}
+
+anzeigen() {
+  local hinweis=${1:-"[1-8] wählen [f] eigene farbe [q] zu"} modus i=0 m name hex farbe
+  modus=$(cat "$STAND" 2>/dev/null) || modus=
+  {
+    if verbunden; then kopf "KBD" "${modus:-—}"; else kopf "KBD" "getrennt"; fi
+    echo
+    zeile "gerät" "BlackWidow V3 TKL"
+    echo; linie
+    for m in "${MODI[@]}"; do
+      i=$((i + 1)); name=${m%%:*}; hex=${m#*:}
+      farbe=$GRAU; [ "$name" = "$modus" ] && farbe=$LILA
+      # %-6s zählt Bytes: „weiß“ selbst auffüllen
+      printf '%s%s %s%s%*s' "$GRAU" "$i" "$farbe" "$name" $(( 7 - ${#name} )) ""
+      case "$name" in
+        pink) feld $PINK_GRUND; printf ' %stasten behalten farbe%s' "$GRAU" "$AUS" ;;
+        bunt) printf '%sjede Taste anders%s' "$GRAU" "$AUS" ;;
+        viz)  feld 0057ff; printf ' '; feld ff3200; printf ' %ston in orange%s' "$GRAU" "$AUS" ;;
+        ozk)  printf '%staste leuchtet 5 s%s' "$GRAU" "$AUS" ;;
+        finger)
+          for f in ff0000 ff6000 ffd000 00ff30 00d0ff 0030ff 9000ff ff00a0; do
+            printf '\e[38;2;%d;%d;%dm█' "0x${f:0:2}" "0x${f:2:2}" "0x${f:4:2}"
+          done
+          printf '%s %s10 finger, wasd%s' "$AUS" "$GRAU" "$AUS" ;;
+        aus)  printf '%sdunkel%s' "$GRAU" "$AUS" ;;
+        *)    feld "$hex" ;;
+      esac
+      echo
+    done
+    fuss "$hinweis"
+  } | zeichnen
+}
+
+# setzen <name für die Anzeige> <kb-rgb-Argumente>; setsid, damit die Welle die Kachel überlebt
+setzen() {
+  local name=$1; shift
+  verbunden || { anzeigen "tastatur nicht gefunden"; sleep 2; return; }
+  setsid -f "$RGB" "$@" >/dev/null 2>&1
+  printf '%s' "$name" > "$STAND"
+}
+
+eigene_farbe() {
+  local hex
+  printf '\e[?25h'; stty echo 2>/dev/null; clear
+  printf '%sfarbe als hex, z.b. 4d8dff:%s ' "$LILA" "$AUS"
+  IFS= read -r hex
+  printf '\e[?25l'; stty -echo 2>/dev/null; clear
+  hex=${hex#\#}
+  if [[ $hex =~ ^[0-9a-fA-F]{6}$ ]]; then setzen "#$hex" farbe "$hex"
+  else anzeigen "keine hex-farbe"; sleep 2; fi
+}
+
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 3 taste || continue
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    f) eigene_farbe ;;
+    [1-9])
+      m=${MODI[$((taste - 1))]:-}; hex=${m#*:}
+      [ -z "$m" ] && continue
+      if [ -n "$hex" ]; then setzen "${m%%:*}" farbe "$hex"
+      elif [ "${m%%:*}" = pink ]; then setzen pink pink "$PINK_GRUND"
+      else setzen "${m%%:*}" "${m%%:*}"; fi ;;
+  esac
+done

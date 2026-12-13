@@ -1,0 +1,25 @@
+; SAOS – cava für die Tastatur (kb-rgb viz). Gleiche Quelle, Rate und Glättung wie der
+; Desktop-Visualizer (saos), damit beide denselben Verlauf zeigen; 18 Balken = 18 Tastenspalten.
+
+[general]
+framerate = 30
+bars = 18
+sleep_timer = 3
+
+[input]
+; Fedora-cava ist ohne pipewire gebaut → pulse (pipewire-pulse)
+method = pulse
+source = auto
+
+[output]
+method = raw
+raw_target = /dev/stdout
+data_format = ascii
+; 6 Zeilen × 10 Helligkeitsstufen
+ascii_max_range = 60
+bar_delimiter = 59
+frame_delimiter = 10
+channels = stereo
+
+[smoothing]
+noise_reduction = 77

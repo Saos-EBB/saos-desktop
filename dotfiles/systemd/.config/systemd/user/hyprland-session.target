@@ -1,0 +1,7 @@
+# Von hyprland.lua beim Start gestartet, beim Beenden gestoppt.
+# Zieht graphical-session.target mit: ohne das starten xdg-desktop-portal & Co. nicht.
+[Unit]
+Description=Hyprland-Sitzung
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

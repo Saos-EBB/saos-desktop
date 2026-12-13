@@ -13,10 +13,10 @@ pipewire-pulseaudio       # fedora | Kompatibilität für Apps, die Pulse erwart
 linux-firmware            # fedora | WLAN/BT/GPU-Firmware ThinkPad
 mesa-dri-drivers          # fedora | AMD-iGPU-Treiber
 mesa-vulkan-drivers       # fedora | Vulkan (Spiele/Hyprland)
-power-profiles-daemon     # fedora | Akku/Leistungsprofile Laptop [PRÜFEN: vs. tuned-ppd in F45]
+power-profiles-daemon     # fedora | Akku/Leistungsprofile Laptop (BAT-Kachel: powerprofilesctl)
 snapper                   # fedora | btrfs-Snapshots vor jeder Phase
 btrfs-progs               # fedora | btrfs-Werkzeuge
-dnf5-plugins              # fedora | versionlock für Hyprland [PRÜFEN: Paketname]
+dnf5-plugins              # fedora | versionlock für Hyprland
 xdg-utils                 # fedora | xdg-open -> Emacs öffnet Links im Browser
 stow                      # fedora | Dotfiles verlinken
 
@@ -37,7 +37,13 @@ wl-clipboard              # fedora | Zwischenablage (Wayland)
 grim                      # fedora | Screenshot
 slurp                     # fedora | Bereich für Screenshot wählen
 brightnessctl             # fedora | Bildschirmhelligkeit per Taste
-jetbrains-mono-fonts      # fedora | Schrift für Emacs/Terminal [PRÜFEN: Name]
+jetbrains-mono-fonts      # fedora | Schrift für Emacs/Terminal
+swaybg                    # fedora | Raster-Wallpaper (saos-bg)
+ImageMagick               # fedora | saos-bg erzeugt das Raster je Monitor (magick)
+wf-recorder               # fedora | Bildschirmaufnahme (saos-rec)
+playerctl                 # fedora | Medientasten -> MPRIS (YT-Kachel, mpv)
+libnotify                 # fedora | notify-send (Skripte melden sich, Anzeige macht Quickshell)
+hyprsunset                # COPR sdegler/hyprland | Wärme/Gamma der Bildmodi (Meta+F9..F12)
 # + alles, was saos-desktop / hyperland-tiles- brauchen -> Claude Code liest die Repos aus
 
 ## --- Apps ---------------------------------------------------------
@@ -55,6 +61,9 @@ steam                     # RPM Fusion nonfree | Games (nur User USER)
 ## --- Hintergrund + Visualizer -------------------------------------
 cava                      # fedora | Musik-Visualizer (Fedora-Build: input pulse, nicht pipewire)
 socat                     # fedora | Hyprland-Event-Socket lesen (Pause bei Vollbild)
+pipewire-utils            # fedora | pw-play: Sounds von timer/pinkflash
+pulseaudio-utils          # fedora | pactl: VOL-Kachel, Bass-Boost, saos-idle-lock (Ton läuft?)
+python3-psutil            # fedora | SYS-Kachel (Systemmonitor)
 jq                        # fedora | hyprctl -j auswerten
 python3                   # fedora | Animations-Skripte
 google-noto-sans-runic-fonts   # fedora [PRÜFEN: Name] | Runen-Regen

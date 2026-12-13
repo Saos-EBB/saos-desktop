@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Synthetisiert ein Katzen-Miauen nach ~/.local/share/sounds/meow.wav"""
+import os
+import wave
+import numpy as np
+
+SR = 48000
+DAUER = 0.8
+OUT = os.path.expanduser("~/.local/share/sounds/meow.wav")
+
+
+def resonator(x, f, bw):
+    # Zwei-Pol-Resonator mit zeitlich veränderlicher Frequenz (Formant)
+    r = np.exp(-np.pi * bw / SR)
+    a1 = 2 * r * np.cos(2 * np.pi * f / SR)
+    a2 = -r * r
+    y = np.zeros(len(x))
+    for i in range(2, len(x)):
+        y[i] = (1 - r) * x[i] + a1[i] * y[i - 1] + a2 * y[i - 2]
+    return y
+
+
+n = int(SR * DAUER)
+s = np.arange(n) / n
+
+# Tonhöhe: steigt schnell ("mi"), hält, fällt am Ende ("au")
+f0 = np.interp(s, [0, 0.25, 0.55, 1], [520, 830, 760, 430])
+f0 *= 1 + 0.012 * np.sin(2 * np.pi * 6 * s * DAUER)
+phase = 2 * np.pi * np.cumsum(f0) / SR
+quelle = sum(np.sin(k * phase) / k for k in range(1, 16))
+
+# Formanten: i → a → u, das macht aus dem Summen ein Miau
+f1 = np.interp(s, [0, 0.3, 0.7, 1], [650, 1150, 1000, 550])
+f2 = np.interp(s, [0, 0.3, 0.7, 1], [2500, 1900, 1400, 950])
+f3 = np.interp(s, [0, 1], [3600, 3000])
+mix = resonator(quelle, f1, 180) + 0.7 * resonator(quelle, f2, 220) + 0.25 * resonator(quelle, f3, 300)
+
+huelle = np.interp(s, [0, 0.08, 0.7, 1], [0, 1, 0.8, 0])
+mix *= huelle
+mix /= np.max(np.abs(mix))
+mix *= 0.9
+
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+with wave.open(OUT, "wb") as w:
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(SR)
+    w.writeframes((mix * 32767).astype(np.int16).tobytes())
+print(OUT)

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# saos-logs <sec|tec> – Meta+X (sec) / Meta+C (tec): Kachel mit offenen Punkten aus ~/dev/update.logs.
+# Offen → schließen, sonst öffnen. kitty-Fenster mit Klasse saos-sec / saos-tec (Fensterregel in hyprland.lua).
+set -u
+case "${1:-}" in
+  sec) titel=SEC ;;
+  tec) titel=TEC ;;
+  *) echo "Nutzung: saos-logs <sec|tec>" >&2; exit 1 ;;
+esac
+klasse="saos-$1"
+pid=$(hyprctl clients -j | jq -r --arg k "$klasse" '.[] | select(.class == $k) | .pid' | head -1)
+[ -n "$pid" ] && { kill "$pid"; exit 0; }
+exec setsid -f kitty --class "$klasse" --title "$titel" \
+  -o window_padding_width=14 -o confirm_os_window_close=0 \
+  "$HOME/.local/bin/saos-logs-tile" "$1" >/dev/null 2>&1

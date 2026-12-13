@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Meta+Esc: Bildschirm sperren. Die Uhr wechselt bei jedem Sperren reihum die Graffiti-Schrift.
+# Schriften liegen in ~/.local/share/fonts/saos/graffiti (nicht im Repo, Personal Use Only),
+# Auswahl von Saos am 27.10.2026 (Nummern aus ~/Bilder/saos/uhr-schriften.png).
+set -u
+pidof hyprlock >/dev/null && exit 0
+
+SCHRIFTEN=(
+  "Bambits Personal Use Only"   #  1
+  "Bluetags"                    #  3
+  "Boostery Personal Use Only"  #  4
+  "Don Graffiti"                #  5
+  "High Damage - Outline"       #  6
+  "High Damage"                 #  7
+  "LATODISEÑO"                  # 10
+  "Lemon House"                 # 11
+  "Mexican Pride"               # 12
+  "Mostbreak Personal Use Only" # 13
+  "MURO SP"                     # 14
+  "Noctra Drip OutlineMelt"     # 15
+  "Toxic Rebel Drip Outline"    # 17
+  "URBAN VIBES"                 # 21
+  "Zybo Pop Deco"               # 22
+)
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/saos"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/saos"
+mkdir -p "$STATE" "$CACHE"
+
+i=$(cat "$STATE/uhr-index" 2>/dev/null || echo -1)
+[[ "$i" =~ ^-?[0-9]+$ ]] || i=-1
+i=$(( (i + 1) % ${#SCHRIFTEN[@]} ))
+echo "$i" > "$STATE/uhr-index"
+
+# hyprlock.conf liest diese Datei per "source"
+echo "\$uhrfont = ${SCHRIFTEN[$i]}" > "$CACHE/hyprlock-uhr.conf"
+
+# EKG-Linie für den Sperrbildschirm: saos-lockpuls schreibt eine Textdatei, hyprlock zeigt sie als Label
+PULS=""
+if [ -x "$HOME/.local/bin/saos-lockpuls" ]; then
+  setsid "$HOME/.local/bin/saos-lockpuls" >/dev/null 2>&1 &
+  PULS=$!
+fi
+
+hyprlock
+
+[ -n "$PULS" ] && kill -- -"$PULS" 2>/dev/null
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/saos-lockpuls.txt"

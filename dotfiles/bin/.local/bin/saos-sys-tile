@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# SYS-Kachel (über saos-tile, Meta+S): Systemmonitor im Arch-Rice-Look, SAOS-Farben.
+# Anders als die Leisten-Kacheln normales gekacheltes Fenster (Klasse saos-sys).
+# Kopf wie ein fetch, darunter Kästen wie btop: CPU je Kern, Speicher, Platten, Netz, Prozesse.
+# Tasten: s = Prozesse nach CPU/RAM sortieren, q = zu.
+import os, sys, time, select, termios, tty, shutil, socket, platform
+import psutil
+
+def rgb(r, g, b): return f"\x1b[38;2;{r};{g};{b}m"
+LILA, TEXT, GRAU, TINTE = rgb(205, 87, 255), rgb(245, 245, 246), rgb(138, 138, 147), rgb(44, 21, 54)
+FETT, AUS = "\x1b[1m", "\x1b[0m"
+
+LOGO = [  # S für SAOS
+    " ▄█████████▄ ",
+    " ███▀▀▀▀▀▀▀▀ ",
+    " ███         ",
+    " ▀█████████▄ ",
+    "         ███ ",
+    " ▄▄▄▄▄▄▄▄███ ",
+    " ▀█████████▀ ",
+]
+
+def sichtbar(s):  # Länge ohne Escape-Sequenzen
+    n, esc = 0, False
+    for ch in s:
+        if ch == "\x1b": esc = True
+        elif esc and ch == "m": esc = False
+        elif not esc: n += 1
+    return n
+
+def pad(s, w): return s + " " * max(0, w - sichtbar(s))
+
+def farbe(p):
+    return LILA if p < 85 else FETT + TEXT  # nur eine Akzentfarbe; heiß = hell
+
+def balken(p, w):
+    n = max(0, min(w, round(p * w / 100)))
+    return farbe(p) + "■" * n + TINTE + "■" * (w - n) + AUS
+
+def groesse(b):
+    for e in ("B", "K", "M", "G", "T"):
+        if b < 1024 or e == "T":
+            return f"{b:.0f}{e}" if e in ("B", "K") else f"{b:.1f}{e}"
+        b /= 1024
+
+def kasten(titel, zeilen, w, info=""):
+    innen = w - 2
+    kopf = f"{TINTE}╭─{AUS}{FETT}{LILA}{titel}{AUS}{TINTE}"
+    rest = innen - 1 - sichtbar(titel) - (sichtbar(info) + 2 if info else 0)
+    kopf += "─" * max(0, rest)
+    if info: kopf += f"{AUS}{GRAU} {info} {TINTE}"
+    out = [kopf + f"╮{AUS}"]
+    for z in zeilen:
+        out.append(f"{TINTE}│{AUS}" + pad(z, innen) + f"{TINTE}│{AUS}")
+    out.append(f"{TINTE}╰" + "─" * innen + f"╯{AUS}")
+    return out
+
+def dauer(s):
+    s = int(s); t, s = divmod(s, 86400); h, s = divmod(s, 3600); m = s // 60
+    return (f"{t}d " if t else "") + f"{h}h {m}m"
+
+def temperaturen():
+    t = psutil.sensors_temperatures()
+    def hol(chip, label=None):
+        for e in t.get(chip, []):
+            if label is None or e.label == label: return e.current
+    return hol("k10temp", "Tctl"), hol("amdgpu", "edge"), hol("nvme", "Composite")
+
+def luefter():
+    for es in psutil.sensors_fans().values():
+        for e in es:
+            if e.current: return e.current
+    return None
+
+def distro():
+    try:
+        for z in open("/etc/os-release"):
+            if z.startswith("PRETTY_NAME="): return z.split("=", 1)[1].strip().strip('"')
+    except OSError: pass
+    return platform.system()
+
+DISTRO, HOST, USER = distro(), socket.gethostname(), os.environ.get("USER", "?")
+KERNEL = platform.release()
+CPUNAME = "CPU"
+try:
+    for z in open("/proc/cpuinfo"):
+        if z.startswith("model name"):
+            CPUNAME = z.split(":", 1)[1].strip().replace("with Radeon Graphics", "").strip(); break
+except OSError: pass
+
+def fetch(w):
+    an = time.time() - psutil.boot_time()
+    vm = psutil.virtual_memory()
+    infos = [
+        f"{FETT}{LILA}{USER}{TEXT}@{LILA}{HOST}{AUS}",
+        f"{TINTE}{'─' * (len(USER) + len(HOST) + 1)}{AUS}",
+        f"{LILA}os     {TEXT}{DISTRO}",
+        f"{LILA}kernel {TEXT}{KERNEL}",
+        f"{LILA}uptime {TEXT}{dauer(an)}",
+        f"{LILA}wm     {TEXT}Hyprland",
+        f"{LILA}ram    {TEXT}{groesse(vm.used)} / {groesse(vm.total)}",
+    ]
+    out = []
+    for i in range(max(len(LOGO), len(infos))):
+        l = LOGO[i] if i < len(LOGO) else " " * len(LOGO[0])
+        out.append(f" {FETT}{LILA}{l}{AUS}  " + (infos[i] if i < len(infos) else ""))
+    out.append(" " + "".join(rgb(*c) + "███" for c in
+               [(8, 7, 10), (44, 21, 54), (138, 138, 147), (205, 87, 255), (245, 245, 246)]) + AUS)
+    return [z[:999] for z in out]
+
+def cpu_kasten(w, kerne):
+    gesamt = sum(kerne) / len(kerne)
+    tc, tg, tn = temperaturen()
+    f = psutil.cpu_freq()
+    info = f"{f.current / 1000:.1f}GHz" if f else ""
+    innen = w - 2
+    zeilen = [f" {TEXT}{CPUNAME[:innen - 2]}{AUS}",
+              f" {GRAU}ges {AUS}{balken(gesamt, innen - 12)} {TEXT}{gesamt:4.0f}%{AUS}"]
+    spalten = 2
+    sw = (innen - 1) // spalten
+    bw = sw - 10
+    for i in range(0, len(kerne), spalten):
+        z = " "
+        for j in range(spalten):
+            k = i + j
+            if k < len(kerne):
+                z += pad(f"{GRAU}c{k:<3}{AUS}{balken(kerne[k], bw - 1)} {TEXT}{kerne[k]:3.0f}%{AUS}", sw)
+        zeilen.append(z)
+    la = os.getloadavg()
+    teile = [f"{GRAU}load {TEXT}{la[0]:.2f} {la[1]:.2f} {la[2]:.2f}"]
+    if tc is not None: teile.append(f"{GRAU}cpu {farbe(tc)}{tc:.0f}°")
+    if tg is not None: teile.append(f"{GRAU}gpu {farbe(tg)}{tg:.0f}°")
+    if tn is not None: teile.append(f"{GRAU}nvme {farbe(tn)}{tn:.0f}°")
+    fan = luefter()
+    if fan: teile.append(f"{GRAU}fan {TEXT}{fan}")
+    zeilen.append(" " + "  ".join(teile) + AUS)
+    return kasten("cpu", zeilen, w, info)
+
+def mem_kasten(w):
+    vm, sw = psutil.virtual_memory(), psutil.swap_memory()
+    innen = w - 2
+    bw = innen - 24
+    z = [f" {GRAU}ram  {AUS}{balken(vm.percent, bw)} {TEXT}{groesse(vm.used):>6}/{groesse(vm.total):<6}{AUS}",
+         f" {GRAU}swap {AUS}{balken(sw.percent, bw)} {TEXT}{groesse(sw.used):>6}/{groesse(sw.total):<6}{AUS}"]
+    gesehen = set()
+    for p in psutil.disk_partitions():
+        namen = {"/": "root", "/home": "home", "/boot/efi": "efi"}
+        if p.mountpoint not in namen: continue
+        try: d = psutil.disk_usage(p.mountpoint)
+        except OSError: continue
+        if (d.total, d.used) in gesehen: continue  # btrfs: / und /home teilen sich die Platte
+        gesehen.add((d.total, d.used))
+        name = namen[p.mountpoint]
+        z.append(f" {GRAU}{name:<5}{AUS}{balken(d.percent, bw)} {TEXT}{groesse(d.used):>6}/{groesse(d.total):<6}{AUS}")
+    return kasten("mem", z, w)
+
+letzt_netz = None
+def netz_kasten(w):
+    global letzt_netz
+    jetzt = time.time(); io = psutil.net_io_counters()
+    rx = tx = 0.0
+    if letzt_netz:
+        dt = max(0.1, jetzt - letzt_netz[0])
+        rx = (io.bytes_recv - letzt_netz[1]) / dt; tx = (io.bytes_sent - letzt_netz[2]) / dt
+    letzt_netz = (jetzt, io.bytes_recv, io.bytes_sent)
+    aktiv = [n for n, s in psutil.net_if_stats().items() if s.isup and n != "lo" and not n.startswith(("docker", "podman", "cni-", "br-", "veth", "virbr"))]
+    z = [f" {LILA}↓ {TEXT}{groesse(rx) + '/s':<10}{LILA}↑ {TEXT}{groesse(tx) + '/s':<10}"
+         f"{GRAU}ges ↓{groesse(io.bytes_recv)} ↑{groesse(io.bytes_sent)}{AUS}"]
+    return kasten("net", z, w, ",".join(aktiv)[:20])
+
+sortierung = "cpu"
+def proc_kasten(w, n):
+    innen = w - 2
+    ps = []
+    for p in psutil.process_iter(["pid", "name", "username", "memory_percent", "cpu_percent"]):
+        i = p.info
+        if i["cpu_percent"] is None: continue
+        ps.append(i)
+    sch = "cpu_percent" if sortierung == "cpu" else "memory_percent"
+    ps.sort(key=lambda i: i[sch] or 0, reverse=True)
+    nw = innen - 26
+    z = [f" {GRAU}{'pid':>7} {'name':<{nw}} {'cpu%':>6} {'mem%':>6}{AUS}"]
+    for i in ps[:n]:
+        c = i["cpu_percent"] / psutil.cpu_count()
+        z.append(f" {GRAU}{i['pid']:>7} {TEXT}{(i['name'] or '?')[:nw]:<{nw}} "
+                 f"{farbe(c)}{c:6.1f} {LILA}{(i['memory_percent'] or 0):6.1f}{AUS}")
+    return kasten("proc", z, w, f"{len(ps)} · sort {sortierung}")
+
+def zeichnen():
+    cols, rows = shutil.get_terminal_size((60, 40))
+    w = cols
+    kerne = psutil.cpu_percent(percpu=True)
+    oben = fetch(w) + [""] + cpu_kasten(w, kerne) + mem_kasten(w) + netz_kasten(w)
+    frei = rows - len(oben) - 2 - 2
+    unten = proc_kasten(w, max(1, frei)) if frei > 0 else []
+    fuss = f"{GRAU}[s] sortieren  [q] zu{AUS}"
+    zeilen = oben + unten + [fuss]
+    sys.stdout.write("\x1b[H" + "\n".join(z + "\x1b[K" for z in zeilen[:rows]) + "\x1b[J")
+    sys.stdout.flush()
+
+def main():
+    global sortierung
+    fd = sys.stdin.fileno()
+    alt = termios.tcgetattr(fd)
+    sys.stdout.write("\x1b[?25l\x1b[2J"); sys.stdout.flush()
+    psutil.cpu_percent(percpu=True)
+    for p in psutil.process_iter():
+        try: p.cpu_percent()
+        except psutil.Error: pass
+    try:
+        tty.setcbreak(fd)
+        time.sleep(0.3)
+        while True:
+            zeichnen()
+            r, _, _ = select.select([sys.stdin], [], [], 1.0)
+            if r:
+                k = os.read(fd, 8).decode(errors="ignore")
+                if k in ("q", "Q", "\x1b"): break
+                if k in ("s", "S"): sortierung = "mem" if sortierung == "cpu" else "cpu"
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, alt)
+        sys.stdout.write("\x1b[?25h\x1b[0m\n"); sys.stdout.flush()
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""LED-Steuerung für Razer BlackWidow V3 TKL ohne OpenRGB.
+
+Aufruf als `kb-bunt` (jede Taste zufällige Farbe) oder `kb-wave`
+(Welle babyblau/rosa/lila, läuft im Hintergrund weiter), alternativ `kb-rgb bunt|wave`.
+`kb-rgb farbe RRGGBB` setzt alle Tasten auf eine Farbe.
+`kb-rgb viz` zeigt denselben Ton wie der Desktop-Visualizer (cava, Konfig saos-kb): alle Tasten babyblau,
+der Ton als Balken in Orangetönen, bei vollem Ausschlag bis in die F-Tasten. Läuft im Hintergrund weiter.
+`kb-rgb ozk` macht alle Tasten aus; jede gedrückte Taste leuchtet 5 s in einer zufälligen Farbe. Läuft im Hintergrund weiter.
+`kb-rgb finger` färbt die Tasten nach Finger fürs 10-Finger-Schreiben auf WASD-Basis (Grundtasten hell).
+`kb-rgb pink [RRGGBB]` wie ozk, aber alle Tasten leuchten schwach hellrosa (oder in RRGGBB) und eine gedrückte Taste behält ihre Farbe.
+Grabbt der oskalizer die Tastatur, kommt per evdev nichts an; er schickt die Tastencodes dann an OZK_SOCKET.
+Spricht das Razer-HID-Protokoll direkt über /dev/hidraw (Feature-Reports).
+"""
+import fcntl
+import glob
+import os
+import sys
+import time
+import colorsys
+import random
+import signal
+import select
+import socket
+import subprocess
+
+VID, PID = "00001532", "00000A24"
+TRANSACTION_ID = 0x1F
+ROWS, COLS = 6, 18
+
+
+def find_device():
+    for h in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        uevent = open(f"{h}/device/uevent").read()
+        if f"HID_ID=0003:{VID}:{PID}" in uevent and "input2" in uevent:  # Steuer-Interface; die anderen ignorieren Razer-Befehle
+            return "/dev/" + os.path.basename(h)
+    sys.exit("Razer BlackWidow V3 TKL nicht gefunden")
+
+
+def hidiocsfeature(length):
+    return (3 << 30) | (length << 16) | (ord("H") << 8) | 0x06
+
+
+def send(fd, cmd_class, cmd_id, args, delay=0.01):
+    report = bytearray(90)
+    report[1] = TRANSACTION_ID
+    report[5] = len(args)
+    report[6] = cmd_class
+    report[7] = cmd_id
+    report[8:8 + len(args)] = bytes(args)
+    crc = 0
+    for b in report[2:88]:
+        crc ^= b
+    report[88] = crc
+    buf = bytearray([0x00]) + report  # Report-ID 0 voran
+    fcntl.ioctl(fd, hidiocsfeature(len(buf)), buf)
+    time.sleep(delay)
+
+
+def set_frame(fd, colors, delay=0.01):
+    # colors[row][col] = (r, g, b)
+    for row in range(ROWS):
+        rgb = [c for color in colors[row] for c in color]
+        send(fd, 0x0F, 0x03, [0x00, 0x00, row, 0, COLS - 1] + rgb, delay)
+    # Custom-Frame aktivieren
+    send(fd, 0x0F, 0x02, [0x00, 0x00, 0x08] + [0x00] * 9, delay)
+
+
+def bunt(fd):
+    # Farbkreis gleichmäßig auf alle Tasten aufteilen und mischen -> keine Farbe doppelt
+    hues = [i / (ROWS * COLS) for i in range(ROWS * COLS)]
+    random.shuffle(hues)
+    colors = [tuple(int(c * 255) for c in colorsys.hsv_to_rgb(h, 1.0, 1.0)) for h in hues]
+    set_frame(fd, [colors[row * COLS:(row + 1) * COLS] for row in range(ROWS)])
+
+
+WAVE_COLORS = [(110, 190, 255), (255, 105, 180), (150, 60, 230)]  # babyblau, rosa, lila
+
+
+def wave_color(pos):
+    # pos in [0, 1): weicher Verlauf babyblau -> rosa -> lila -> babyblau
+    pos = (pos % 1.0) * len(WAVE_COLORS)
+    i = int(pos)
+    t = pos - i
+    a, b = WAVE_COLORS[i], WAVE_COLORS[(i + 1) % len(WAVE_COLORS)]
+    return tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def wave(fd, speed=0.25, width=1.5):
+    # Software-Welle: läuft bis zum Abbruch (oder bis kb-bunt gestartet wird)
+    start = time.time()
+    while True:
+        shift = (time.time() - start) * speed
+        set_frame(fd, [[wave_color(col / (COLS * width) - shift) for col in range(COLS)]
+                       for _ in range(ROWS)], delay=0.002)
+        time.sleep(0.03)
+
+
+def stop_running_wave():
+    me = os.getpid()
+    for proc in glob.glob("/proc/[0-9]*"):
+        pid = int(os.path.basename(proc))
+        if pid == me:
+            continue
+        try:
+            cmd = open(f"{proc}/cmdline", "rb").read().split(b"\0")
+        except OSError:
+            continue
+        if any(os.path.basename(c.decode(errors="ignore")) in ("kb-wave", "kb-rgb", "kb-bunt") for c in cmd[:2]):
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+
+
+def hex_farbe(s):
+    if len(s) != 6:
+        raise ValueError
+    return tuple(bytes.fromhex(s))
+
+
+def farbe(fd):
+    rgb = hex_farbe(sys.argv[2])
+    set_frame(fd, [[rgb] * COLS for _ in range(ROWS)])
+
+
+VIZ_GRUND = (0x00, 0x57, 0xff)  # Blau, alle Tasten
+VIZ_ORANGE = [(0xff, 0x32, 0x00)] * ROWS  # Orange für den Ton, in jeder Zeile gleich
+VIZ_STUFEN = 10  # Helligkeitsstufen je Zeile, passend zu ascii_max_range in saos-kb
+
+
+def viz_bild(balken):
+    # balken: je Spalte 0..ROWS*VIZ_STUFEN; Balken wachsen wie am Desktop von unten, Zeile 0 = F-Tasten
+    bild = []
+    for row in range(ROWS):
+        ton = VIZ_ORANGE[ROWS - 1 - row]
+        zeile = []
+        for wert in balken:
+            # Kein Mischen: Zwischentöne von Blau nach Orange wären grau
+            zeile.append(ton if wert / VIZ_STUFEN - (ROWS - 1 - row) >= 0.5 else VIZ_GRUND)
+        bild.append(zeile)
+    return bild
+
+
+def viz_lesen(quelle):
+    # Immer nur das neueste Bild: Rückstau würde die Tastatur hinter den Ton fallen lassen
+    rest = b""
+    while daten := os.read(quelle, 65536):
+        zeilen = (rest + daten).split(b"\n")
+        rest = zeilen.pop()
+        if zeilen:
+            yield [int(w) for w in zeilen[-1].split(b";") if w]
+
+
+def viz(fd):
+    cava = subprocess.Popen(["cava", "-p", os.path.expanduser("~/.config/cava/saos-kb")],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def beenden(*_):
+        sys.exit(0)  # läuft durch finally, sonst bliebe cava hängen
+
+    signal.signal(signal.SIGTERM, beenden)
+    try:
+        for balken in viz_lesen(cava.stdout.fileno()):
+            if len(balken) == COLS:
+                set_frame(fd, viz_bild(balken), delay=0.002)
+    finally:
+        cava.terminate()
+
+
+OZK_DAUER = 5.0  # Sekunden, die eine gedrückte Taste leuchtet
+OZK_AUSKLANG = 0.4  # danach kurz ausblenden
+OZK_SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "kb-rgb-ozk.sock")  # Tastencodes vom oskalizer
+
+
+# Razer-Matrix (TKL, ISO: # meldet BACKSLASH) als Linux-Tastennamen je Zeile; Spalte 0 ist leer
+REIHEN = [
+    ["ESC", None, "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+     "SYSRQ", "SCROLLLOCK", "PAUSE"],
+    ["GRAVE", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "MINUS", "EQUAL", "BACKSPACE",
+     "INSERT", "HOME", "PAGEUP"],
+    ["TAB", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "LEFTBRACE", "RIGHTBRACE", None,
+     "DELETE", "END", "PAGEDOWN"],
+    ["CAPSLOCK", "A", "S", "D", "F", "G", "H", "J", "K", "L", "SEMICOLON", "APOSTROPHE", "BACKSLASH", "ENTER"],
+    ["LEFTSHIFT", "102ND", "Z", "X", "C", "V", "B", "N", "M", "COMMA", "DOT", "SLASH", None, "RIGHTSHIFT",
+     None, "UP"],
+    ["LEFTCTRL", "LEFTMETA", "LEFTALT", None, None, None, "SPACE", None, None, None, "RIGHTALT", None,
+     "COMPOSE", "RIGHTCTRL", "LEFT", "DOWN", "RIGHT"],
+]
+
+
+def positionen():
+    # Tastenname -> (Zeile, Spalte)
+    return {n: (row, col) for row, namen in enumerate(REIHEN) for col, n in enumerate(namen, start=1) if n}
+
+
+def ozk_tasten():
+    # Linux-Tastencode -> (Zeile, Spalte)
+    import evdev
+    return {evdev.ecodes.ecodes["KEY_" + n]: pos for n, pos in positionen().items()}
+
+
+# 10-Finger auf WASD-Basis: links eine Spalte weiter links als ASDF (Ringfinger A, Mittelfinger W/S,
+# Zeigefinger D, reicht bis G), rechts klassisch auf JKLÖ. Namen sind die US-Codes (Z = deutsches Y, SEMICOLON = Ö).
+FINGER = [
+    # (Farbe, Grundtasten = hell, übrige Tasten)
+    ((0xff, 0x00, 0x00), ["LEFTSHIFT"], ["GRAVE", "TAB", "CAPSLOCK", "102ND", "LEFTCTRL"]),  # links kleiner Finger
+    ((0xff, 0x60, 0x00), ["A"], ["1", "Q", "Z"]),  # links Ringfinger
+    ((0xff, 0xd0, 0x00), ["S", "W"], ["2", "X"]),  # links Mittelfinger
+    ((0x00, 0xff, 0x30), ["D"], ["3", "4", "5", "E", "R", "T", "F", "G", "C", "V", "B"]),  # links Zeigefinger
+    ((0x00, 0xd0, 0xff), ["J"], ["6", "7", "Y", "U", "H", "N", "M"]),  # rechts Zeigefinger
+    ((0x00, 0x30, 0xff), ["K"], ["8", "I", "COMMA"]),  # rechts Mittelfinger
+    ((0x90, 0x00, 0xff), ["L"], ["9", "O", "DOT"]),  # rechts Ringfinger
+    ((0xff, 0x00, 0xa0), ["SEMICOLON"], ["0", "MINUS", "EQUAL", "BACKSPACE", "P", "LEFTBRACE", "RIGHTBRACE",
+                                         "APOSTROPHE", "BACKSLASH", "ENTER", "SLASH", "RIGHTSHIFT",
+                                         "RIGHTCTRL", "COMPOSE"]),  # rechts kleiner Finger
+    ((0xff, 0xff, 0xff), [], ["SPACE", "LEFTALT", "LEFTMETA", "RIGHTALT"]),  # Daumen
+]
+FINGER_DUNKEL = 0.35  # Helligkeit der Nicht-Grundtasten
+FINGER_RAND = (0x12, 0x12, 0x12)  # F-Tasten, Block rechts & Co.: ganz schwaches Weiß
+
+
+def finger(fd):
+    pos = positionen()
+    bild = [[(0, 0, 0)] * COLS for _ in range(ROWS)]
+    for r, c in pos.values():  # Randtasten ohne Finger: ganz schwach weiß
+        bild[r][c] = FINGER_RAND
+    for farbe, grund, rest in FINGER:
+        for n in rest:
+            r, c = pos[n]
+            bild[r][c] = tuple(int(x * FINGER_DUNKEL) for x in farbe)
+        for n in grund:
+            r, c = pos[n]
+            bild[r][c] = farbe
+    set_frame(fd, bild)
+
+
+PINK_GRUND = (90, 40, 62)  # hellrosa, schwach
+
+
+def pink(fd):
+    grund = hex_farbe(sys.argv[2]) if len(sys.argv) > 2 else PINK_GRUND  # optional: kb-rgb pink RRGGBB
+    ozk(fd, grund=grund, halten=True)
+
+
+def ozk(fd, grund=(0, 0, 0), halten=False):
+    import evdev  # nur hier gebraucht
+    tasten = ozk_tasten()
+    geraete = []
+    for pfad in evdev.list_devices():
+        try:
+            g = evdev.InputDevice(pfad)
+        except OSError:
+            continue
+        if g.info.vendor == int(VID, 16) and g.info.product == int(PID, 16) and evdev.ecodes.EV_KEY in g.capabilities():
+            geraete.append(g)
+        else:
+            g.close()
+    if not geraete:
+        sys.exit("Razer-Tasten nicht lesbar (Gruppe input?)")
+
+    # Der oskalizer grabbt die Tastatur exklusiv, dann schickt er die Codes hierher
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        os.unlink(OZK_SOCKET)
+    except FileNotFoundError:
+        pass
+    sock.bind(OZK_SOCKET)
+    meins = os.stat(OZK_SOCKET).st_ino
+
+    def beenden(*_):
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, beenden)
+    try:
+        ozk_schleife(fd, tasten, geraete, sock, grund, halten)
+    finally:
+        sock.close()
+        try:  # nur den eigenen: ein neu gestartetes kb-rgb hat evtl. schon einen neuen gebunden
+            if os.stat(OZK_SOCKET).st_ino == meins:
+                os.unlink(OZK_SOCKET)
+        except FileNotFoundError:
+            pass
+
+
+def ozk_schleife(fd, tasten, geraete, sock, grund, halten):
+    import evdev
+    an = {}  # (Zeile, Spalte) -> (Farbe, Zeitpunkt)
+    aus = [[grund] * COLS for _ in range(ROWS)]
+    set_frame(fd, aus, delay=0.002)
+    while True:
+        bereit, _, _ = select.select(geraete + [sock], [], [], 1 / 30 if an and not halten else None)
+        jetzt = time.time()
+        codes = []
+        for g in bereit:
+            try:
+                if g is sock:
+                    codes.append(int(sock.recv(16)))
+                else:
+                    codes += [ev.code for ev in g.read() if ev.type == evdev.ecodes.EV_KEY and ev.value == 1]
+            except (OSError, ValueError):
+                pass  # Tastatur kurz weg; select meldet sie weiter, bis sie zurück ist
+        for code in codes:
+            if code in tasten:
+                farbe = tuple(int(c * 255) for c in colorsys.hsv_to_rgb(random.random(), 1.0, 1.0))
+                an[tasten[code]] = (farbe, jetzt)
+        bild = [zeile[:] for zeile in aus]
+        for pos, (farbe, seit) in list(an.items()):
+            alter = jetzt - seit
+            if halten:
+                bild[pos[0]][pos[1]] = farbe
+                continue
+            if alter >= OZK_DAUER + OZK_AUSKLANG:
+                del an[pos]
+                continue
+            hell = 1.0 if alter < OZK_DAUER else 1 - (alter - OZK_DAUER) / OZK_AUSKLANG
+            bild[pos[0]][pos[1]] = tuple(int(c * hell) for c in farbe)
+        set_frame(fd, bild, delay=0.002)
+
+
+MODES = {"bunt": bunt, "wave": wave, "farbe": farbe, "viz": viz, "ozk": ozk, "pink": pink, "finger": finger}
+
+if __name__ == "__main__":
+    name = os.path.basename(sys.argv[0])
+    mode = name[3:] if name.startswith("kb-") and name[3:] in MODES else (sys.argv[1] if len(sys.argv) > 1 else "")
+    if mode not in MODES:
+        sys.exit(f"Aufruf: kb-rgb {'|'.join(MODES)}")
+    if mode == "farbe" or (mode == "pink" and len(sys.argv) > 2):
+        try:
+            hex_farbe(sys.argv[2] if len(sys.argv) > 2 else "")
+        except ValueError:
+            sys.exit("Aufruf: kb-rgb farbe RRGGBB")
+    stop_running_wave()
+    if mode in ("wave", "viz", "ozk", "pink") and os.fork():
+        sys.exit(0)  # Welle läuft im Hintergrund weiter
+    fd = os.open(find_device(), os.O_RDWR)
+    try:
+        MODES[mode](fd)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        os.close(fd)

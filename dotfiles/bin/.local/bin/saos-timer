@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Meta+Shift+T: Timer per Eingabezeile starten, z. B. "00:05:00" oder "00:25:00 -m 'Pause' -blue -cat -cat"
+# Eingabe in einem kleinen kitty-Fenster (Klasse saos-eingabe, Regel in hyprland.lua), kein Launcher nötig.
+set -u
+if [ "${1:-}" != --innen ]; then
+  exec kitty --class saos-eingabe --title TIMER -o font_size=13 "$0" --innen
+fi
+read -r -e -p "TIMER > " eingabe || exit 0
+[ -n "$eingabe" ] || exit 0
+# xargs zerlegt wie die Shell: Anführungszeichen halten den Text nach -m zusammen, ohne ihn auszuführen
+mapfile -d '' teile < <(printf '%s\n' "$eingabe" | xargs printf '%s\0' 2>/dev/null)
+if [ ${#teile[@]} -gt 0 ] && ausgabe=$("$HOME/.local/bin/timer" "${teile[@]}" 2>&1); then
+  notify-send -a Timer "Timer" "$ausgabe"
+else
+  notify-send -a Timer "Timer: Eingabe ungültig" "HH:MM:SS [-m \"text\"] [-pink|-blue|-red|-green] [-gun] [-cat]"
+fi

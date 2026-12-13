@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SK3-Kachel (über saos-tile, Meta+Q): Skate 3 Recomp starten, hinspringen oder beenden.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+START=/opt/skate3recomp/skate3
+LOG="${XDG_DATA_HOME:-$HOME/.local/share}/skate3recomp/kachel.log"
+
+laeuft() { pgrep -f 'skate3\.exe' >/dev/null; }
+fenster() { hyprctl clients -j | jq -r '[.[] | select(.class | test("skate3"; "i"))][0].address // empty'; }
+
+anzeigen() {
+  local an hinweis
+  if laeuft; then an=läuft; hinweis=${1:-"[enter] hinspringen [x] beenden [q] zu"}
+  else an=aus; hinweis=${1:-"[enter] starten [q] zu"}; fi
+  {
+    kopf "SK3" "$an"
+    echo
+    zeile "Spiel" "Skate 3 Recomp (Proton)"
+    zeile "Pfad" "$START"
+    if laeuft; then
+      zeile "PID" "$(pgrep -f 'skate3\.exe' | head -1)"
+    fi
+    fuss "$hinweis"
+  } | zeichnen
+}
+
+starten() {
+  if laeuft; then
+    local a; a=$(fenster)
+    [ -n "$a" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$a\" })" >/dev/null
+  else
+    anzeigen "starte …"
+    mkdir -p "$(dirname "$LOG")"
+    setsid -f "$START" >"$LOG" 2>&1
+  fi
+  sleep 0.5; exit 0   # Kachel zu, damit das Spiel vorne ist
+}
+
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 2 taste || continue
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    ''|s) starten ;;
+    x) laeuft && { anzeigen "beende …"; pkill -f 'skate3\.exe'; sleep 1; } ;;
+  esac
+done

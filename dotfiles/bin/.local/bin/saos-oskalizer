@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Meta+O: Oskalizer (~/dev/oskalizer) als normale Kachel. Läuft das Fenster schon: hinspringen.
+exec "$HOME/.local/bin/saos-app" '^saos-oskalizer$' \
+  env SDL_VIDEO_X11_WMCLASS=saos-oskalizer "$HOME/.local/bin/oskalizer" --kachel

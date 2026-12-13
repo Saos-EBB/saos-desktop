@@ -1,0 +1,25 @@
+; SAOS – cava für den Desktop-Visualizer (saos-viz)
+; Entscheidungen: viz_balken schmal (1/1), viz_farbe lila. Schlüssel gegen
+; /usr/share/doc/cava/example_files/config geprüft (cava 0.10.2).
+
+[general]
+framerate = 30
+bar_width = 1
+bar_spacing = 1
+; nach 3 s Stille: kein FFT, kein Zeichnen, nur 1×/s auf Ton prüfen
+sleep_timer = 3
+
+[input]
+; Fedora-cava ist ohne pipewire gebaut → pulse (läuft über pipewire-pulse, gleicher Ton)
+method = pulse
+source = auto
+
+[output]
+method = noncurses
+
+[color]
+; background bleibt "default" → transparent über kitty background_opacity=0
+foreground = '#4d8dff'
+
+[smoothing]
+noise_reduction = 77

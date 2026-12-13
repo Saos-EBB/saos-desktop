@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Leisten-Countdown (Quickshell): nächster laufender Timer als Countdown, +N = weitere.
+# Liest ~/.local/state/cli-timer/*.t (Zeile: "<ende-epoch> <label>"), geschrieben von `timer`.
+# Ohne Timer: leere Ausgabe → Leiste blendet den Countdown aus.
+jetzt=$(date +%s)
+cat "$HOME"/.local/state/cli-timer/*.t 2>/dev/null | awk -v jetzt="$jetzt" '
+  $1 > jetzt { n++; rest = $1 - jetzt; if (!min || rest < min) min = rest }
+  END {
+    if (!n) exit
+    printf "TIMER %d:%02d:%02d", min / 3600, (min % 3600) / 60, min % 60
+    if (n > 1) printf " +%d", n - 1
+    print ""
+  }'

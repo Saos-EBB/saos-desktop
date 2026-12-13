@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# PORTS-Kachel (über saos-tile, Meta+^): alles, was auf dieser Maschine auf einem TCP-Port lauscht.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+
+declare -a ports=() namen=() prozesse=() pids=()
+
+# PORT|NAME|PROZESS|PID|BEREICH je Port, eigene Dienste zuerst (die bekommen die Ziffern 1-9)
+sammeln() {
+  local port proc pid bereich name cwd
+  declare -A container=()
+  local c p
+  while IFS='|' read -r c p; do
+    [ -n "$c" ] || continue
+    for p in $(grep -oE ':[0-9]+->' <<< "$p" | tr -d ':>-'); do container[$p]=$c; done
+  done < <(podman ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null)
+
+  # Lauscht ein Port auf mehreren Adressen, reicht eine außerhalb von Loopback für „netz“
+  ss -H -tlnp | awk '{
+    adr = $4; port = adr; sub(/.*:/, "", port); sub(/:[0-9]+$/, "", adr)
+    if (match($0, /\("[^"]+",pid=[0-9]+/)) {
+      split(substr($0, RSTART + 2, RLENGTH - 2), a, "\",pid="); proc[port] = a[1]; pid[port] = a[2]
+    }
+    if (adr !~ /^(127\.|\[::1\])/) netz[port] = 1
+    seen[port] = 1
+  } END {
+    for (p in seen) print p "|" proc[p] "|" pid[p] "|" (p in netz ? "netz" : "lokal")
+  }' | while IFS='|' read -r port proc pid bereich; do
+    name=
+    if [ -n "${container[$port]:-}" ]; then
+      name=${container[$port]}; proc=podman
+    elif [ -n "$pid" ]; then
+      cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || cwd=
+      case "$cwd" in ""|/|"$HOME") ;; *) name=${cwd##*/} ;; esac
+    fi
+    [ -n "$proc" ] && rang=0 || rang=1
+    printf '%s|%s|%s|%s|%s|%s\n' "$rang" "$port" "${name:--}" "${proc:-system}" "${pid:--}" "$bereich"
+  done | sort -t'|' -k1,1n -k2,2n | cut -d'|' -f2-
+}
+
+anzeigen() {
+  local liste=$1 hinweis=${2:-"[1-9] öffnen [shift+1-9] killen [q] zu"} i=0 port name proc pid bereich nr farbe
+  # Auswahl-Liste hier füllen: der Block unten läuft in einer Pipe (Unter-Shell)
+  ports=() namen=() prozesse=() pids=()
+  while IFS='|' read -r port name proc pid _; do
+    [ -n "$port" ] || continue
+    ports+=("$port"); namen+=("$name"); prozesse+=("$proc"); pids+=("$pid")
+  done <<< "$liste"
+  {
+    kopf "PORTS" "${#ports[@]} offen"
+    echo
+    printf '%s  %-5s %-14s %-9s %-7s %s\n' "$GRAU" port projekt prozess pid "$AUS"
+    linie
+    while IFS='|' read -r port name proc pid bereich; do
+      [ -n "$port" ] || continue
+      i=$((i + 1))
+      nr=" "; (( i <= 9 )) && nr=$i
+      farbe=$TEXT; [ "$proc" = system ] && farbe=$GRAU
+      [ "$bereich" = netz ] && bereich="$LILA$bereich" || bereich="$GRAU$bereich"
+      printf '%s%s %s%-5s %-14.14s %s%-9.9s %-7s %s%s\n' "$GRAU" "$nr" "$farbe" "$port" "$name" "$GRAU" "$proc" "$pid" "$bereich" "$AUS"
+    done <<< "$liste"
+    (( i == 0 )) && printf '%snichts offen%s\n' "$GRAU" "$AUS"
+    fuss "$hinweis"
+  } | zeichnen
+}
+
+# killen <index> – Container stoppen, sonst SIGTERM. Systemdienste zeigen uns keine PID.
+killen() {
+  local n=$1 port
+  port=${ports[$n]:-}
+  [ -n "$port" ] || return
+  if [ "${prozesse[$n]}" = podman ]; then
+    anzeigen "$liste" "stoppe ${namen[$n]} …"
+    podman stop "${namen[$n]}" >/dev/null 2>&1 || { anzeigen "$liste" "${namen[$n]} ließ sich nicht stoppen"; sleep 2; }
+  elif [ "${pids[$n]}" = - ]; then
+    anzeigen "$liste" ":$port gehört dem system, kein zugriff"; sleep 2
+  else
+    kill "${pids[$n]}" 2>/dev/null || { anzeigen "$liste" ":$port ließ sich nicht beenden"; sleep 2; }
+    sleep 0.3
+  fi
+  liste=$(sammeln)
+}
+
+liste=$(sammeln)
+while true; do
+  anzeigen "$liste"
+  IFS= read -rsn1 -t 3 taste || { liste=$(sammeln); continue; }
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    [1-9]) p=${ports[$((taste - 1))]:-}; [ -n "$p" ] && { setsid -f xdg-open "http://localhost:$p" >/dev/null 2>&1; exit 0; } ;;
+    # Umschalt+Ziffer auf deutschem Layout
+    '!') killen 0 ;; '"') killen 1 ;; '§') killen 2 ;; '$') killen 3 ;; '%') killen 4 ;;
+    '&') killen 5 ;; '/') killen 6 ;; '(') killen 7 ;; ')') killen 8 ;;
+  esac
+done

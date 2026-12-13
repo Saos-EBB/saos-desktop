@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Raster-Wallpaper für jeden Monitor in seiner physischen Auflösung, 1:1 ohne Skalierung.
+# swaybg -m stretch füllt den physischen Puffer (auch bei Skalierung 0.75) → Linien auf genau einem Pixel.
+# Läuft beim Start und wenn Monitore dazukommen/wegfallen (hyprland.lua).
+set -u
+# Start und monitor.added kommen fast gleichzeitig: nacheinander ausführen, sonst laufen zwei swaybg
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/saos-bg.lock"
+flock 9
+DIR="$HOME/Bilder/saos"
+mkdir -p "$DIR"
+[ -f "$DIR/tile.png" ] || magick -size 48x48 xc:'#0b0b0d' -fill '#2a2a30' \
+  -draw 'line 0,0 47,0' -draw 'line 0,0 0,47' "$DIR/tile.png"
+
+args=()
+while read -r name w h; do
+  bild="$DIR/grid-${w}x${h}.png"
+  [ -f "$bild" ] || magick -size "${w}x${h}" tile:"$DIR/tile.png" "$bild"
+  args+=(-o "$name" -i "$bild" -m stretch -c 0b0b0d)
+done < <(hyprctl monitors -j | jq -r '.[] | select(.disabled | not) | "\(.name) \(.width) \(.height)"')
+
+pkill -x swaybg
+[ ${#args[@]} -gt 0 ] && exec swaybg "${args[@]}" 9>&-   # Sperre nicht an swaybg vererben

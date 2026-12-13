@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Akku-Wache (Autostart): fällt der Akku beim Entladen auf 22 %, atmet die Tastaturbeleuchtung
+# 0-1-2-1 (eine Runde ≈ 1 s), bis sie in der BAT-Kachel ([w]) oder mit `saos-bat-wache aus`
+# ausgeschaltet wird. Danach steht sie wieder auf dem alten Wert. Ausgeschaltet kommt sie mit
+# jedem weiteren Prozent zurück, das der Akku unter 22 % verliert.
+# saos-bat-wache blinken: Blinken von Hand starten, zum Ausprobieren.
+# saos-bat-wache laeuft:  Exit 0, solange es blinkt (fragt die BAT-Kachel).
+set -u
+SCHWELLE=22
+LED="tpacpi::kbd_backlight"
+AKKU=${AKKU:-/sys/class/power_supply/BAT0}
+LAUFZEIT=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+PIDDATEI="$LAUFZEIT/saos-bat-blinken.pid"
+
+laeuft() { [ -f "$PIDDATEI" ] && kill -0 "$(cat "$PIDDATEI")" 2>/dev/null; }
+
+blinken() {
+  local alt stufen=(0 1 2 1) i=0 rest start=${EPOCHREALTIME/[.,]/}
+  alt=$(brightnessctl -d "$LED" get)
+  echo "$BASHPID" > "$PIDDATEI"
+  trap 'brightnessctl -q -d "$LED" s "$alt"; rm -f "$PIDDATEI"; exit 0' INT TERM
+  while true; do
+    brightnessctl -q -d "$LED" s "${stufen[i % 4]}"
+    # gegen die Uhr takten, damit die Laufzeit von brightnessctl den Rhythmus nicht streckt
+    i=$(( i + 1 ))
+    rest=$(( start + i * 250000 - ${EPOCHREALTIME/[.,]/} ))
+    (( rest > 0 )) && sleep "$(printf '0.%06d' "$rest")"
+  done
+}
+
+case "${1:-}" in
+  blinken) laeuft || blinken; exit 0 ;;
+  aus)     laeuft && kill "$(cat "$PIDDATEI")"; exit 0 ;;
+  laeuft)  laeuft; exit ;;
+esac
+
+exec 9>"$LAUFZEIT/saos-bat-wache.lock"
+flock -n 9 || exit 0
+
+# letzte = Stand der letzten Warnung: gewarnt wird, sobald der Akku beim Entladen darunter fällt.
+# Über der Schwelle steht sie knapp darüber (warnt also bei 22 %), beim Laden auf dem aktuellen
+# Stand. Wer schon unter der Schwelle startet, wird erst beim nächsten Prozent gewarnt.
+letzte=$(cat "$AKKU/capacity")
+while true; do
+  p=$(cat "$AKKU/capacity"); s=$(cat "$AKKU/status")
+  if (( p > SCHWELLE )); then
+    letzte=$(( SCHWELLE + 1 ))
+  elif [ "$s" != Discharging ]; then
+    letzte=$p
+  elif (( p < letzte )); then
+    letzte=$p
+    laeuft || ( blinken ) 9>&- &
+  fi
+  sleep 30 9>&-   # sonst hält ein übrig gebliebenes sleep nach kill die Sperre
+done

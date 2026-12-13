@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Print: Bereich aufziehen, Shift+Print: ganzer Bildschirm.
+# Landet in der Zwischenablage und als Datei in ~/Bilder/Screenshots.
+set -u
+ziel="$(xdg-user-dir PICTURES)/Screenshots"
+mkdir -p "$ziel"
+datei="$ziel/screenshot-$(date +%F_%H-%M-%S).png"
+
+if [ "${1:-bereich}" = voll ]; then
+  grim "$datei" || exit 1
+else
+  geo="$(slurp -b 0b0b0d99 -c 4d8dff -w 1)" || exit 0   # Esc = abbrechen
+  grim -g "$geo" "$datei" || exit 1
+fi
+wl-copy < "$datei"
+notify-send -a saos-shot -i "$datei" "Screenshot" "${datei/#$HOME/~}"

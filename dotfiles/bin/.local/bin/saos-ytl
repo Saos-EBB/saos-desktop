@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# YT lokal (Shift+Meta+Y): Player für die von SAOS YT geladenen Tracks in ~/Musik/YT (apps/yt-lokal).
+# Liest die Liste neu ein und öffnet das Brave-App-Fenster bzw. springt hin.
+"$HOME/.local/bin/saos-ytl-liste"
+exec "$HOME/.local/bin/saos-app" '^brave-.*yt-lokal' brave-browser \
+  --app="file://$HOME/dev/saos-desktop/apps/yt-lokal/index.html"

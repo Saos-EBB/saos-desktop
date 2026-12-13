@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# BAT-Kachel (über saos-tile): Akku, Leistung, Energieprofil (tuned), Helligkeit,
+# Akku-Warnung der Tastatur (saos-bat-wache) ausschalten.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+
+AKKU=$(upower -e | grep -m1 battery_)
+WACHE="$HOME/.local/bin/saos-bat-wache"
+PROFILE=(powersave balanced-battery balanced throughput-performance)
+
+# "45,6 minutes" → "45 min", "1,2 hours" → "1,2 h"
+dauer() { awk '{ if ($2 ~ /^min/) printf "%d min", $1; else if ($2 ~ /^hour/) printf "%s h", $1; else print }' <<< "$1"; }
+wert() { echo "$info" | awk -F': *' -v k="$1" '$1 ~ "^ *"k"$" {print $2; exit}'; }
+
+anzeigen() {
+  info=$(upower -i "$AKKU")
+  local p zustand rate e voll design zyklen rest profil hell
+  p=$(wert percentage); p=${p%\%}; p=${p%%,*}
+  zustand=$(wert state)
+  rate=$(wert energy-rate); e=$(wert energy); voll=$(wert energy-full); design=$(wert energy-full-design)
+  zyklen=$(wert charge-cycles)
+  case "$zustand" in
+    charging)      zustand="lädt";    rest=$(dauer "$(wert "time to full")") ;;
+    discharging)   zustand="entlädt"; rest=$(dauer "$(wert "time to empty")") ;;
+    fully-charged) zustand="voll";    rest="" ;;
+    pending-charge) zustand="hält";   rest="" ;;
+    *) rest="" ;;
+  esac
+  profil=$(tuned-adm active 2>/dev/null | sed 's/.*: //')
+  hell=$(brightnessctl -m | cut -d, -f4)
+  {
+    kopf "BAT" "$p% $zustand"
+    echo
+    balken "$p"; echo; echo
+    zeile "rest" "${rest:-—}"
+    zeile "leistung" "${rate:-—}"
+    zeile "energie" "${e% Wh} / ${voll}  (neu ${design})"
+    zeile "zyklen" "${zyklen:-—}"
+    [ "$(wert charge-threshold-enabled)" = yes ] && zeile "ladegrenze" "$(wert charge-end-threshold)"
+    echo; linie
+    zeile "profil" "$profil"
+    zeile "helligkeit" "$hell"
+    if "$WACHE" laeuft; then
+      zeile "tastatur" "${LILA}blinkt${TEXT} · akku-warnung"
+      fuss "[w] blinken aus  [p] profil  [+/-] helligkeit  [q]"
+    else
+      fuss "[p] profil  [+/-] helligkeit  [q]"
+    fi
+  } | zeichnen
+}
+
+naechstes_profil() {
+  local akt i; akt=$(tuned-adm active 2>/dev/null | sed 's/.*: //')
+  for i in "${!PROFILE[@]}"; do
+    [ "${PROFILE[$i]}" = "$akt" ] && { echo "${PROFILE[$(( (i + 1) % ${#PROFILE[@]} ))]}"; return; }
+  done
+  echo balanced
+}
+
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 2 taste || continue
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    w) "$WACHE" aus ;;
+    p) tuned-adm profile "$(naechstes_profil)" >/dev/null 2>&1 ;;
+    +) brightnessctl -q s 5%+ ;;
+    -) brightnessctl -q s 5%- ;;
+  esac
+done

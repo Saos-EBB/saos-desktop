@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# NET-Kachel (über saos-tile): Verbindung, Netze in Reichweite, verbinden, WLAN an/aus.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+kachel_start
+
+dev=$(nmcli -t -f DEVICE,TYPE dev | awk -F: '$2=="wifi"{print $1; exit}')
+declare -a ssids=()
+
+netze() {  # SSID:SIGNAL:SECURITY:IN-USE, beste zuerst, ohne Doppelte
+  nmcli -t -f SSID,SIGNAL,SECURITY,IN-USE dev wifi list --rescan "${1:-no}" 2>/dev/null \
+    | awk -F: '$1!="" && !s[$1]++' | head -9
+}
+
+anzeigen() {
+  local liste=$1 hinweis=${2:-"[1-9] verbinden [w] wlan [r] suchen [e] editor"} wlan aktiv ip
+  wlan=$(nmcli radio wifi)
+  aktiv=$(nmcli -t -f NAME,TYPE con show --active | awk -F: '$2!~/bridge|loopback/{print $1; exit}')
+  ip=$(nmcli -g IP4.ADDRESS dev show "$dev" 2>/dev/null | head -1)
+  # Auswahl-Liste hier füllen: der Block unten läuft in einer Pipe (Unter-Shell)
+  ssids=()
+  while IFS=: read -r ssid _; do [ -n "$ssid" ] && ssids+=("$ssid"); done <<< "$liste"
+  {
+    kopf "NET" "WLAN $([ "$wlan" = enabled ] && echo an || echo aus)"
+    echo
+    zeile "verbunden" "${aktiv:-—}"
+    zeile "adresse" "${ip:-—}"
+    zeile "gerät" "${dev:-—}"
+    echo; linie
+    local i=0 ssid sig sec use
+    while IFS=: read -r ssid sig sec use; do
+      sec=${sec:-offen}
+      [ -n "$ssid" ] || continue
+      i=$((i + 1))
+      local farbe=$GRAU; [ "$use" = "*" ] && farbe=$LILA
+      printf '%s%s %s%-22.22s %s %s%3s%%  %s%s\n' "$GRAU" "$i" "$farbe" "$ssid" "$(balken "$sig" 10)" "$GRAU" "$sig" "${sec%% *}" "$AUS"
+    done <<< "$liste"
+    (( i == 0 )) && printf '%skeine Netze%s\n' "$GRAU" "$AUS"
+    fuss "$hinweis"
+  } | zeichnen
+}
+
+verbinden() {
+  local ssid=$1
+  printf '\e[?25h'; stty echo 2>/dev/null; clear
+  printf '%sverbinde mit %s%s …\n\n' "$LILA" "$ssid" "$AUS"
+  # Bekanntes Profil zuerst, sonst neu (fragt bei Bedarf nach dem Passwort)
+  if ! nmcli con up id "$ssid" 2>/dev/null; then
+    nmcli --ask dev wifi connect "$ssid" || { printf '\n%s[taste]%s' "$GRAU" "$AUS"; read -rsn1; }
+  fi
+  printf '\e[?25l'; stty -echo 2>/dev/null; clear
+}
+
+liste=$(netze no)
+while true; do
+  anzeigen "$liste"
+  IFS= read -rsn1 -t 5 taste || { liste=$(netze no); continue; }
+  case "$taste" in
+    q|$'\e') exit 0 ;;
+    w) [ "$(nmcli radio wifi)" = enabled ] && nmcli radio wifi off || nmcli radio wifi on ;;
+    r) anzeigen "$liste" "suche …"; liste=$(netze yes) ;;
+    e) setsid -f nm-connection-editor >/dev/null 2>&1; exit 0 ;;
+    [1-9]) n=$((taste - 1)); [ -n "${ssids[$n]:-}" ] && verbinden "${ssids[$n]}"; liste=$(netze no) ;;
+  esac
+done
