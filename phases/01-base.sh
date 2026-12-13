@@ -36,6 +36,14 @@ require_pkgs NetworkManager NetworkManager-wifi bluez linux-firmware power-profi
 systemctl enable --now NetworkManager bluetooth power-profiles-daemon >/dev/null
 ok "NetworkManager, bluetooth, power-profiles-daemon aktiv"
 
+# Akku schonen: Ladegrenze 75–80 % (udev-Regel, wirkt sofort und nach jedem Start)
+if [ -w /sys/class/power_supply/BAT0/charge_control_end_threshold ]; then
+  install -m 644 "$REPO/system/udev/90-saos-akku.rules" /etc/udev/rules.d/90-saos-akku.rules
+  udevadm control --reload
+  udevadm trigger --subsystem-match=power_supply --action=change
+  ok "Akku lädt nur bis $(cat /sys/class/power_supply/BAT0/charge_control_end_threshold) % (ab $(cat /sys/class/power_supply/BAT0/charge_control_start_threshold) % wieder)"
+fi
+
 info "01 – Audio"
 require_pkgs pipewire wireplumber pipewire-pulseaudio
 # User-Units sind per Preset an; laufen erst mit einer Sitzung

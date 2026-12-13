@@ -1,0 +1,5 @@
+# SAOS – Akku schonen (ThinkPad, thinkpad_acpi): nur bis 80 % laden, erst unter 75 % wieder.
+# Reihenfolge wichtig: erst start, dann end (start muss kleiner als end sein).
+# Einmal voll laden (Reise): sudo sh -c 'echo 100 > /sys/class/power_supply/BAT0/charge_control_end_threshold'
+# – gilt bis zum nächsten Neustart, dann greift wieder diese Regel.
+SUBSYSTEM=="power_supply", KERNEL=="BAT0", ATTR{charge_control_start_threshold}="75", ATTR{charge_control_end_threshold}="80"

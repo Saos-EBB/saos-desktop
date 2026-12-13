@@ -61,6 +61,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **llama-router (:8090) für local-tile:** `llama-router.service` (Dotfile, kein Autostart; local-tile startet ihn), Presets `~/.config/llama.cpp/router-presets.ini` (nur `[*] ctx-size = 16384`; alter gpt-oss-Eintrag raus – Modell nicht mehr vorhanden, Pfad zeigte auf /home/OLDUSER). Höchstens 1 Modell, nach 300 s frei. Gemessen: Nimble 9B Q8 lädt ~10 s, ~4,6 t/s. Der Unterordner `fim/` erscheint im Router als Modell „fim“ – harmlos.
 
+- **Akku schonen (Saos, 13.12.2026):** Ladegrenze 75–80 % per udev-Regel `system/udev/90-saos-akku.rules` (Phase 01). Stand vorher: 203 Zyklen, energy_full 51,5 Wh bei 50,5 Wh Design (≈102 %). Einmal voll laden: end_threshold auf 100 schreiben (bis Neustart).
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
