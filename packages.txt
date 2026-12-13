@@ -64,6 +64,7 @@ google-noto-sans-cjk-fonts     # fedora [PRÜFEN: Name] | Kanji-Regen
 ## --- Dev ----------------------------------------------------------
 git                       # fedora
 openssh-clients           # fedora | GitHub per SSH
+gh                        # fedora | GitHub-Login (SSH-Key hochladen), private Repos klonen
 gnupg2                    # fedora | Commit-Signatur
 podman                    # fedora | Container, rootless
 podman-compose            # fedora | Compose-Files
