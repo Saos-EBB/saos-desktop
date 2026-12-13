@@ -33,6 +33,7 @@ hypridle                  # COPR/fedora [PRÜFEN] | automatisch sperren
 hyprpolkitagent           # COPR [PRÜFEN] | Passwortabfrage für GUI-Programme
 quickshell                # COPR [PRÜFEN] | deine Tiles/Leiste
 sddm                      # fedora | Login + eigenes QML-Theme
+sddm-wayland-generic      # fedora | Login-Bildschirm unter Weston (Wayland), kein X11/KDE nötig
 wl-clipboard              # fedora | Zwischenablage (Wayland)
 grim                      # fedora | Screenshot
 slurp                     # fedora | Bereich für Screenshot wählen

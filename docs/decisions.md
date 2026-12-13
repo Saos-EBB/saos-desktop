@@ -32,6 +32,11 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **saos-lockpuls:** 3 Zeilen Braille, Farbe per Pango-Markup (blau → pink mit Last), Datei wird atomar ersetzt.
 - **CPU gemessen (13.12.2026, 10 s top):** Regen kitty 1,9 % + python 0,6 %; Tetris python 1,9 % + kitty 0,6 %; Visualizer ohne Ton cava 0,6–1,4 %, mit Ton (30 fps) kitty 5,1 % → auf 20 fps gesenkt, Nachmessung offen.
 
+- **Phase 03 – SDDM:** Login-Bildschirm unter Weston-Kiosk (`sddm-wayland-generic`), Tastatur `de` über `/etc/sddm/weston.ini`. Theme `saos` (`system/sddm-theme/saos`): Raster in QML gezeichnet (kein Bild, kein Lesen aus /home), Passwortfeld für den zuletzt angemeldeten Nicht-Gast, Gast-Symbol nur wenn das Konto existiert. Session ist immer `hyprland.desktop` – welche Config gilt, entscheidet das Home des Users. Standard-Ziel `graphical.target`.
+
+- **Phase 04 – Gast ohne Passwort, sicherste Variante:** Fedora hat in `system-auth`/`password-auth` überall `pam_unix nullok` – ein leeres Passwort würde also auch Konsole und `su` öffnen. Deshalb: Passwort von `gast` **gesperrt** (`passwd -l`), und nur `/etc/pam.d/sddm` bekommt vor `password-auth` die Regel `auth sufficient pam_succeed_if.so user = gast`. Ergebnis: Gast kommt nur über den SDDM-Login rein, nicht über TTY, su oder SSH (sshd: PermitEmptyPasswords ohnehin aus). Backup `/etc/pam.d/sddm.bak-*`.
+- **Gast-Config** `/home/gast/.config/hypr/hyprland.lua`: root-eigen, 644, Ordner und Datei `chattr +i` (sonst könnte der Gast als Besitzer von `~/.config` den Ordner umbenennen). Nur Brave im Vollbild (startet nach Schließen neu), Lautstärke, Medientasten, Meta+Shift+Esc = Abmelden (→ SDDM). Kein hypridle (Sperren ohne Passwort sinnlos).
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
