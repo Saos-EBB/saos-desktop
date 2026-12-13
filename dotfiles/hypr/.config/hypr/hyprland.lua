@@ -247,7 +247,7 @@ hl.gesture({
 -- TASTEN --
 -----------------
 -- Ursprünglich aus ~/Schreibtisch/Shortcuts.txt (KDE + Krohnkite), Stand saos-desktop 12/2026.
--- Neu 13.12.2026: Emacs statt Zed, mc statt Dolphin, Meta+Space frei, Meta+V Sammelkachel.
+-- Neu 13.12.2026: Emacs statt Zed, mc statt Dolphin, Meta+Space frei, Meta+# Sammelkachel, Ring in Quickshell.
 
 local mod = "SUPER"
 local app = os.getenv("HOME") .. "/.local/bin/saos-app"
@@ -266,8 +266,6 @@ for _, a in ipairs(apps) do
 end
 
 -- Meta+Space bleibt frei (kein Launcher). Podman-Übersicht liegt im Ring (Meta+Shift+Space).
--- Meta+V: Sammelkachel NET/BT/VOL/BAT (Quickshell, IPC-Ziel "sammel")
-hl.bind(mod .. " + V",           hl.dsp.exec_cmd("qs ipc call sammel toggle"))
 hl.bind(mod .. " + O",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-oskalizer")) -- Meta+O: Oskalizer als Kachel
 -- Desktop: zur ersten leeren Arbeitsfläche, nochmal = zurück
 hl.bind(mod .. " + E", function ()
@@ -308,7 +306,7 @@ hl.bind(mod .. " + Delete", bildschirm_aus, { locked = true })
 hl.bind(mod .. " + odiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile bt"))  -- Meta+Ö
 hl.bind(mod .. " + udiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile bat")) -- Meta+Ü
 hl.bind(mod .. " + adiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile net")) -- Meta+Ä
-hl.bind(mod .. " + numbersign",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile vol")) -- Meta+#
+hl.bind(mod .. " + numbersign",  hl.dsp.exec_cmd("qs ipc call sammel toggle"))  -- Meta+#: Sammelkachel NET/BT/VOL/BAT (VOL-Kachel: Klick auf VOL in der Leiste)
 hl.bind(mod .. " + dead_circumflex", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile ports")) -- Meta+^: offene Ports
 hl.bind(mod .. " + S",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sys"))   -- Meta+S: Systemmonitor
 hl.bind(mod .. " + X",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs sec"))   -- Meta+X: Security-Punkte (update.logs)

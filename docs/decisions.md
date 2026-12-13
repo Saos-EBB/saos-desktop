@@ -17,9 +17,11 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **Tastenbelegung:** `~/Schreibtisch/Shortcuts.txt` existiert nicht mehr (und beschrieb laut STATUS.md noch KDE). Quelle ist `saos-desktop/dotfiles/hypr/.config/hypr/hyprland.lua`.
 
 - **Phase 02:** Skripte aus `saos-desktop` (neuere Kopien) + `pinkflash`, `saos-docker` aus `hyperland-tiles-`. Umgefärbt per Token-Tabelle. `docker` → `podman` in `saos-docker`, `saos-ports-tile`. `saos-timer` fragt in einem kleinen kitty-Fenster statt fuzzel.
-- **Leiste = Quickshell** (`dotfiles/quickshell`): Arbeitsflächen, Uhr, TIMER/VOL/BT/NET/BAT als Text, Klick = Einzelkachel, Rechtsklick/Meta+V = Sammelkachel. Benachrichtigungen ebenfalls in Quickshell (ersetzt mako).
+- **Leiste = Quickshell** (`dotfiles/quickshell`): Arbeitsflächen, Uhr, TIMER/VOL/BT/NET/BAT als Text, Klick = Einzelkachel, Rechtsklick/Meta+# = Sammelkachel. Benachrichtigungen ebenfalls in Quickshell (ersetzt mako).
+- **Ring in Quickshell nachgebaut** (`Ring.qml`): der alte `saos-ring` brauchte python3-gobject, GTK3 und gtk-layer-shell. `saos-ring` ruft jetzt nur `qs ipc call ring toggle`.
+- **Sammelkachel = Liste der System-Kacheln** (NET BT VOL BAT) als Knöpfe; Knopf ersetzt die Liste durch die Kachel, Esc zurück.
 - **Animationen in Hyprland aus** (Handoff: keine unnötigen Animationen).
-- **Tasten neu:** Meta+Z = Emacs, Meta+N = mc (kitty), Meta+V = Sammelkachel. Entfernt: Meta+Space (fuzzel), Meta+W (Windy), Meta+G (Frost), Meta+Shift+S (KDE-Monitor), Meta+I (IntelliJ, nicht installiert).
+- **Tasten neu:** Meta+Z = Emacs, Meta+N = mc (kitty), Meta+# = Sammelkachel (statt VOL-Kachel). Entfernt: Meta+Space (fuzzel), Meta+W (Windy), Meta+G (Frost), Meta+Shift+S (KDE-Monitor), Meta+I (IntelliJ, nicht installiert).
 - **Versionlock** auf alles aus dem Hyprland-COPR samt Bibliotheken (hyprlang, hyprutils, aquamarine …), damit nichts auseinanderläuft. Update bewusst: `sudo dnf versionlock delete <pkg>`.
 - **Graffiti-Schriften** per Sparse-Checkout von `SAOS.ME/fonts` nach `~/.local/share/fonts/saos/graffiti`; `*.ttf/*.otf` stehen in `.gitignore`.
 - **YT/YT lokal** laden ihre Apps weiter aus `~/dev/saos-desktop/apps` (Repo bleibt geklont).
