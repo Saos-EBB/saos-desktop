@@ -1,26 +1,19 @@
 #!/usr/bin/env bash
 # Meta+Esc: Bildschirm sperren. Die Uhr wechselt bei jedem Sperren reihum die Graffiti-Schrift.
 # Schriften liegen in ~/.local/share/fonts/saos/graffiti (nicht im Repo, Personal Use Only),
-# Auswahl von Saos am 27.10.2026 (Nummern aus ~/Bilder/saos/uhr-schriften.png).
+# Auswahl von Saos am 27.10.2026, auf 8 gekürzt am 05.12.2026 (Nummern aus ~/Bilder/saos/uhr-schriften.png).
 set -u
 pidof hyprlock >/dev/null && exit 0
 
 SCHRIFTEN=(
   "Bambits Personal Use Only"   #  1
-  "Bluetags"                    #  3
   "Boostery Personal Use Only"  #  4
   "Don Graffiti"                #  5
-  "High Damage - Outline"       #  6
-  "High Damage"                 #  7
   "LATODISEÑO"                  # 10
-  "Lemon House"                 # 11
   "Mexican Pride"               # 12
   "Mostbreak Personal Use Only" # 13
   "MURO SP"                     # 14
-  "Noctra Drip OutlineMelt"     # 15
-  "Toxic Rebel Drip Outline"    # 17
   "URBAN VIBES"                 # 21
-  "Zybo Pop Deco"               # 22
 )
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/saos"

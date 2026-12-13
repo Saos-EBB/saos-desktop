@@ -44,9 +44,9 @@ PanelWindow {
         anchors.centerIn: parent
         text: Qt.formatDateTime(uhr.date, "HH:mm")
         color: Farben.text
-        font.family: Farben.schrift
-        font.pixelSize: Farben.groesse + 2
-        font.letterSpacing: 1
+        // fest "Mexican Pride" wie im alten System (Saos 05.12.2026: in der Leiste keine wechselnden Schriften)
+        font.family: "Mexican Pride"
+        font.pixelSize: 22
     }
 
     // --- Status rechts
