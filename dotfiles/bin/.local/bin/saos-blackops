@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# BlackOps (PC) über Wine mit eigenem Prefix. Läuft es schon: hinspringen.
+# Prefix: ~/Spiele/blackops-prefix (vom alten System, Windows-User "USER", USER ist ein Link darauf)
+set -u
+SPIEL="$HOME/Spiele/BlackOps"
+export WINEPREFIX="$HOME/Spiele/blackops-prefix"
+export WINEDEBUG=-all
+
+a=$(hyprctl clients -j | jq -r '[.[] | select(.class | test("blackops"; "i"))][0].address // empty')
+if [ -n "$a" ]; then
+  hyprctl dispatch "hl.dsp.focus({ window = \"address:$a\" })" >/dev/null
+  exit 0
+fi
+cd "$SPIEL" || { notify-send "BlackOps" "$SPIEL fehlt"; exit 1; }
+mkdir -p "$HOME/.local/state/saos"
+exec wine BlackOps.exe >"$HOME/.local/state/saos/blackops.log" 2>&1
