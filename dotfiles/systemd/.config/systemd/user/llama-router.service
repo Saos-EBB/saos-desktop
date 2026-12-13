@@ -1,0 +1,14 @@
+[Unit]
+Description=llama-server Router :8090 (lokale Modelle für local-tile, dsh)
+After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+# Kontext und Vorlagen pro Modell stehen in der Preset-Datei; -c hier NICHT setzen (überschreibt die Presets).
+# Höchstens ein Modell im Speicher, nach 5 min ohne Anfrage wieder frei.
+ExecStart=%h/.local/opt/llama.cpp/current/llama-server --models-dir %h/.local/share/llama-models --models-preset %h/.config/llama.cpp/router-presets.ini --models-max 1 --sleep-idle-seconds 300 -ngl 99 --jinja --host 127.0.0.1 --port 8090
+Restart=on-failure
+RestartSec=5
+
+# Kein [Install]: startet nicht beim Login, sondern mit local-tile (Meta+Q).

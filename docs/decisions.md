@@ -59,6 +59,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **llama.cpp:** offizielles Release `llama-b13171-bin-ubuntu-vulkan-x64` (GitHub ggml-org/llama.cpp, sha256 40233e45…08b0) nach `~/.local/opt/llama.cpp/b13171`, `current` → b13171 – wie das alte Setup. Nicht das Fedora-Paket `llama-cpp`: das ist für ROCm/HIP gebaut (+5 GB ROCm), und die iGPU gfx90c wird von ROCm nicht unterstützt → nur CPU. Vulkan läuft über Mesa RADV. Braucht `openssl3-libs` (Ubuntu-Build linkt libssl.so.3). Gemessen (Qwen2.5-Coder 1.5B Q8): GPU pp 367 / tg 23 t/s, nur CPU 249 / 20 t/s; Autocomplete-Antwort ~1,1 s.
 
+- **llama-router (:8090) für local-tile:** `llama-router.service` (Dotfile, kein Autostart; local-tile startet ihn), Presets `~/.config/llama.cpp/router-presets.ini` (nur `[*] ctx-size = 16384`; alter gpt-oss-Eintrag raus – Modell nicht mehr vorhanden, Pfad zeigte auf /home/OLDUSER). Höchstens 1 Modell, nach 300 s frei. Gemessen: Nimble 9B Q8 lädt ~10 s, ~4,6 t/s. Der Unterordner `fim/` erscheint im Router als Modell „fim“ – harmlos.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
