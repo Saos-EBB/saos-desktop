@@ -2,7 +2,8 @@ import Quickshell
 import Quickshell.Wayland
 import QtQuick
 
-// Ring über alle Kacheln (Meta+Shift+Space, `qs ipc call ring toggle`).
+// Ring über die übrigen Kacheln (Meta+Shift+Space, `qs ipc call ring toggle`).
+// NET/BT/VOL/BAT liegen in der Auswahlkachel (Meta+#), nicht hier.
 // Nachbau von saos-ring (GTK) ohne Extra-Pakete. Mausrad/Pfeile/J,K/Tab drehen,
 // Enter/Space/Klick öffnet, Ziffer öffnet direkt, Esc/Rechtsklick/Klick daneben schließt.
 PanelWindow {
@@ -13,15 +14,12 @@ PanelWindow {
     visible: offen
 
     readonly property var kacheln: [
-        { id: "net",    name: "NET",    info: "Netzwerk" },
-        { id: "bat",    name: "BAT",    info: "Akku" },
-        { id: "vol",    name: "VOL",    info: "Lautstärke" },
-        { id: "bt",     name: "BT",     info: "Bluetooth" },
         { id: "sk3",    name: "SK3",    info: "Skate 3" },
         { id: "ports",  name: "PORTS",  info: "Offene Ports" },
         { id: "kbd",    name: "KBD",    info: "Tastaturfarbe" },
         { id: "sys",    name: "SYS",    info: "Systemmonitor" },
         { id: "docker", name: "PODMAN", info: "Container" },
+        { id: "blackops", name: "BO",   info: "BlackOps (Wine)" },
     ]
     readonly property int n: kacheln.length
     readonly property var aktuell: kacheln[((wahl % n) + n) % n]
