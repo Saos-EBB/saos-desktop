@@ -1,9 +1,9 @@
 ; SAOS – cava für den Desktop-Visualizer (saos-viz)
-; Entscheidungen: viz_balken schmal (1/1), viz_farbe lila. Schlüssel gegen
+; Viele dünne Balken (1/1), Verlauf blau (unten) → pink (oben). Schlüssel gegen
 ; /usr/share/doc/cava/example_files/config geprüft (cava 0.10.2).
 
 [general]
-framerate = 30
+framerate = 20
 bar_width = 1
 bar_spacing = 1
 ; nach 3 s Stille: kein FFT, kein Zeichnen, nur 1×/s auf Ton prüfen
@@ -19,7 +19,10 @@ method = noncurses
 
 [color]
 ; background bleibt "default" → transparent über kitty background_opacity=0
-foreground = '#4d8dff'
+gradient = 1
+gradient_count = 2
+gradient_color_1 = '#4d8dff'
+gradient_color_2 = '#ff5fa2'
 
 [smoothing]
 noise_reduction = 77

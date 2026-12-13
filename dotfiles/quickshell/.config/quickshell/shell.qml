@@ -18,6 +18,14 @@ ShellRoot {
 
     Ring { id: ring }
 
+    Uhr { id: uhr }
+
+    IpcHandler {
+        target: "uhr"
+        function an(schrift: string): void { uhr.schrift = schrift; uhr.an = true }
+        function aus(): void { uhr.an = false }
+    }
+
     IpcHandler {
         target: "ring"
         function toggle(): void { ring.umschalten() }

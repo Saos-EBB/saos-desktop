@@ -4,3 +4,4 @@ bootstrap.log
 *.woff
 *.woff2
 bootstrap-warnungen.txt
+__pycache__/

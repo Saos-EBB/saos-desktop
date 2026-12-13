@@ -26,6 +26,12 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 - **Graffiti-Schriften** per Sparse-Checkout von `SAOS.ME/fonts` nach `~/.local/share/fonts/saos/graffiti`; `*.ttf/*.otf` stehen in `.gitignore`.
 - **YT/YT lokal** laden ihre Apps weiter aus `~/dev/saos-desktop/apps` (Repo bleibt geklont).
 
+- **Phase 02b – Hintergrund:** `saos-anim` (Python, ein kitten panel je Monitor, Hintergrund-Ebene, 10 fps, nur geänderte Zellen werden geschrieben). Meta+W = nächste (rain matrix/hex/kanji/runen/ogham, tetris, clock), Meta+Shift+W = aus. Uhr als Quickshell-Fenster (`Uhr.qml`), Schriftliste aus `saos-lock` (eine Quelle).
+- **Visualizer:** cava-Verlauf blau → pink, 20 fps statt 30 (kitty-Panel lag bei 30 fps mit Ton bei 5 % CPU).
+- **saos-pause:** friert kitty-Panel **und alle Nachfahren** ein (cava/python laufen in eigener Terminal-Sitzung, ein Signal an kittys Prozessgruppe reicht nicht). Gemessen: Vollbild → alle Prozesse Status T, 0 % CPU.
+- **saos-lockpuls:** 3 Zeilen Braille, Farbe per Pango-Markup (blau → pink mit Last), Datei wird atomar ersetzt.
+- **CPU gemessen (13.12.2026, 10 s top):** Regen kitty 1,9 % + python 0,6 %; Tetris python 1,9 % + kitty 0,6 %; Visualizer ohne Ton cava 0,6–1,4 %, mit Ton (30 fps) kitty 5,1 % → auf 20 fps gesenkt, Nachmessung offen.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |

@@ -141,7 +141,8 @@ local terminal = "kitty"
 -- Raster je Monitor (1:1 physisch), danach Visualizer: beide liegen auf der
 -- Hintergrund-Ebene, das zuletzt erzeugte liegt oben → saos-viz nach swaybg
 local bin = os.getenv("HOME") .. "/.local/bin/"
-local hintergrund = "sh -c '" .. bin .. "saos-bg & sleep 1; " .. bin .. "saos-viz'"
+-- Reihenfolge = Stapel auf der Hintergrund-Ebene: Raster, Animation, Visualizer obenauf
+local hintergrund = "sh -c '" .. bin .. "saos-bg & sleep 1; " .. bin .. "saos-anim start; sleep 0.5; " .. bin .. "saos-viz'"
 
 hl.on("hyprland.start", function ()
     -- systemd-Sitzung: graphical-session.target an (braucht u. a. xdg-desktop-portal)
@@ -151,6 +152,7 @@ hl.on("hyprland.start", function ()
     hl.exec_cmd("hypridle")
     hl.exec_cmd(bin .. "saos-bassboost wiederherstellen")
     hl.exec_cmd(bin .. "saos-bat-wache")
+    hl.exec_cmd(bin .. "saos-pause")   -- friert Animation + Visualizer bei Vollbild ein
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
 end)
 
@@ -265,6 +267,9 @@ for _, a in ipairs(apps) do
     hl.bind(mod .. " + SHIFT + " .. a.key,     hl.dsp.exec_cmd(a.cmd))
 end
 
+-- Meta+W: nächste Hintergrund-Animation (rain ×5, tetris, clock), Meta+Shift+W: aus (nur Visualizer)
+hl.bind(mod .. " + W",           hl.dsp.exec_cmd(bin .. "saos-anim next"))
+hl.bind(mod .. " + SHIFT + W",   hl.dsp.exec_cmd(bin .. "saos-anim off"))
 -- Meta+Space bleibt frei (kein Launcher). Podman-Übersicht liegt im Ring (Meta+Shift+Space).
 hl.bind(mod .. " + O",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-oskalizer")) -- Meta+O: Oskalizer als Kachel
 -- Desktop: zur ersten leeren Arbeitsfläche, nochmal = zurück

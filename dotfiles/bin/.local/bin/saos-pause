@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# saos-pause – friert Hintergrund-Animation und Visualizer ein, solange auf dem Monitor
+# ein Vollbild-Fenster sichtbar ist (kill -STOP / -CONT, kein Neustart).
+# Hört auf Hyprlands socket2: fullscreen>>, workspace>>, Fenster/Monitor-Wechsel.
+# Panels: Prozessgruppen aus $XDG_RUNTIME_DIR/saos-anim/<monitor>.pid und saos-viz/<monitor>.pid.
+set -u
+RUN="${XDG_RUNTIME_DIR:-/tmp}"
+SOCK="$RUN/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+
+# nur eine Instanz
+exec 9>"$RUN/saos-pause.lock"
+flock -n 9 || exit 0
+
+declare -A eingefroren   # monitor -> 1
+
+nachfahren() {
+  local k
+  for k in $(pgrep -P "$1"); do echo "$k"; nachfahren "$k"; done
+}
+
+signal_an() {   # $1 = STOP|CONT, $2 = monitor
+  local f pid
+  for f in "$RUN/saos-anim/$2.pid" "$RUN/saos-viz/$2.pid"; do
+    [ -f "$f" ] || continue
+    pid=$(cat "$f")
+    # kitty und alle Nachfahren: kitty startet cava/python in eigener Sitzung (Terminal),
+    # die erreicht ein Signal an kittys Prozessgruppe nicht
+    for p in $pid $(nachfahren "$pid"); do kill -"$1" "$p" 2>/dev/null; done
+  done
+}
+
+pruefen() {
+  local name voll
+  while read -r name voll; do
+    if [ "$voll" = true ] && [ -z "${eingefroren[$name]:-}" ]; then
+      signal_an STOP "$name"; eingefroren[$name]=1
+    elif [ "$voll" != true ] && [ -n "${eingefroren[$name]:-}" ]; then
+      signal_an CONT "$name"; unset "eingefroren[$name]"
+    fi
+  done < <(
+    # je Monitor: hat seine aktive Arbeitsfläche ein Vollbild-Fenster?
+    jq -rn --argjson m "$(hyprctl monitors -j)" --argjson w "$(hyprctl workspaces -j)" '
+      $m[] | . as $mon | ($w[] | select(.id == $mon.activeWorkspace.id) | .hasfullscreen) as $v
+      | "\($mon.name) \($v // false)"'
+  )
+}
+
+# Beim Beenden nichts eingefroren zurücklassen
+trap 'for n in "${!eingefroren[@]}"; do signal_an CONT "$n"; done; exit 0' TERM INT
+
+pruefen
+# Schleife im Haupt-Shell (nicht in einer Pipe), damit "eingefroren" und der trap denselben Stand sehen
+while read -r zeile; do
+  case "$zeile" in
+    fullscreen\>\>*|workspace\>\>*|workspacev2\>\>*|focusedmon\>\>*|closewindow\>\>*|movewindow\>\>*|movewindowv2\>\>*|monitoradded\>\>*|monitorremoved\>\>*)
+      pruefen ;;
+  esac
+done < <(socat -U - UNIX-CONNECT:"$SOCK" 9>&-)   # Sperre nicht an socat vererben

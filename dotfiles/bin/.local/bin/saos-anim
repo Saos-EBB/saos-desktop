@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""saos-anim – Hintergrund-Animationen hinter allen Fenstern.
+
+  saos-anim rain [--set matrix|hex|kanji|runen|ogham]   fallende Zeichen
+  saos-anim tetris                                      Tetris im Vollbild, spielt selbst
+  saos-anim clock                                       große Graffiti-Uhr (Quickshell)
+  saos-anim next                                        reihum: 5× rain, tetris, clock
+  saos-anim off                                         nur noch der Visualizer
+  saos-anim start                                       letzten Zustand starten (Autostart)
+
+Regen und Tetris laufen als kitten panel (Hintergrund-Ebene, transparent) je Monitor,
+die Uhr als Quickshell-Fenster (Uhr.qml), weil kitty nur Monospace-Schriften sauber kann.
+Zustand: ~/.local/state/saos/anim. Pause bei Vollbild macht saos-pause (SIGSTOP/SIGCONT).
+"""
+import json, os, random, re, shutil, signal, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "saos")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "saos-anim")
+ZUSTAND = os.path.join(STATE, "anim")
+UHR_INDEX = os.path.join(STATE, "uhr-bg-index")
+
+REIHE = ["rain:matrix", "rain:hex", "rain:kanji", "rain:runen", "rain:ogham", "tetris", "clock"]
+FPS = 10
+
+# Farben (Tokens) als 24-bit-ANSI
+def fg(h):
+    return "\x1b[38;2;%d;%d;%dm" % (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16))
+
+WEISS, BLAU, PINK, GEDIMMT = fg("#ffffff"), fg("#4d8dff"), fg("#ff5fa2"), fg("#2a5bb0")
+
+
+# ---------------------------------------------------------------- Steuerung
+
+def monitore():
+    out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True).stdout
+    return [m for m in json.loads(out or "[]") if not m.get("disabled")]
+
+
+def stoppe_panels():
+    if not os.path.isdir(RUN):
+        return
+    for f in os.listdir(RUN):
+        if f.endswith(".pid"):
+            try:
+                pid = int(open(os.path.join(RUN, f)).read())
+                os.killpg(pid, signal.SIGCONT)   # falls saos-pause sie eingefroren hat
+                os.killpg(pid, signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+            os.remove(os.path.join(RUN, f))
+
+
+def uhr(an):
+    if an:
+        schriften = graffiti_schriften()
+        try:
+            i = int(open(UHR_INDEX).read())
+        except (OSError, ValueError):
+            i = -1
+        i = (i + 1) % len(schriften)
+        open(UHR_INDEX, "w").write(str(i))
+        subprocess.run(["qs", "ipc", "call", "uhr", "an", schriften[i]], capture_output=True)
+    else:
+        subprocess.run(["qs", "ipc", "call", "uhr", "aus"], capture_output=True)
+
+
+def graffiti_schriften():
+    """Gleiche Liste wie SCHRIFTEN in saos-lock (eine Quelle)."""
+    try:
+        text = open(os.path.join(HOME, ".local/bin/saos-lock")).read()
+        block = re.search(r"^SCHRIFTEN=\((.*?)^\)", text, re.S | re.M).group(1)
+        namen = re.findall(r'^\s*"([^"]+)"', block, re.M)
+        if namen:
+            return namen
+    except (OSError, AttributeError):
+        pass
+    return ["JetBrains Mono"]
+
+
+def starte(modus):
+    stoppe_panels()
+    uhr(False)
+    os.makedirs(STATE, exist_ok=True)
+    open(ZUSTAND, "w").write(modus + "\n")
+    if modus == "off":
+        return
+    if modus == "clock":
+        uhr(True)
+        return
+    os.makedirs(RUN, exist_ok=True)
+    art, _, satz = modus.partition(":")
+    for m in monitore():
+        # Tetris: Zelle "██" ≈ 36 px → Zeichen 18 px breit; JetBrains Mono: Breite 0.6 em
+        groesse = 22.5 if art == "tetris" else 13
+        befehl = ["kitten", "panel", "--edge=background", "--output-name=" + m["name"],
+                  "--class=saos-anim", "-o", "background_opacity=0", "-o", "window_padding_width=0",
+                  "-o", "font_family=JetBrains Mono", "-o", "font_size=%s" % groesse,
+                  "-o", "cursor_shape=block", "-o", "cursor_blink_interval=0",
+                  sys.argv[0], "_lauf", art] + ([satz] if satz else [])
+        p = subprocess.Popen(befehl, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        open(os.path.join(RUN, m["name"] + ".pid"), "w").write(str(p.pid))
+
+
+def gespeichert():
+    try:
+        z = open(ZUSTAND).read().strip()
+        return z if z in REIHE or z == "off" else REIHE[0]
+    except OSError:
+        return REIHE[0]
+
+
+# ---------------------------------------------------------------- Terminal
+
+class Bild:
+    """Merkt sich, was auf dem Schirm steht, und schreibt nur Änderungen."""
+
+    def __init__(self):
+        self.groesse()
+
+    def groesse(self):
+        s = shutil.get_terminal_size((80, 24))
+        self.spalten, self.zeilen = s.columns, s.lines
+        self.zellen = {}
+        sys.stdout.write("\x1b[?25l\x1b[2J")   # Cursor aus, leeren
+        sys.stdout.flush()
+
+    def setze(self, x, y, zeichen, farbe=""):
+        if 0 <= x < self.spalten and 0 <= y < self.zeilen and self.zellen.get((x, y)) != (zeichen, farbe):
+            self.zellen[(x, y)] = (zeichen, farbe)
+            self.puffer.append("\x1b[%d;%dH%s%s" % (y + 1, x + 1, farbe, zeichen))
+
+    def anfang(self):
+        self.puffer = []
+
+    def ende(self):
+        if self.puffer:
+            sys.stdout.write("".join(self.puffer) + "\x1b[0m")
+            sys.stdout.flush()
+
+
+def schleife(schritt, bild):
+    neu = [False]
+    signal.signal(signal.SIGWINCH, lambda *_: neu.__setitem__(0, True))
+    takt = 1 / FPS
+    while True:
+        t = time.monotonic()
+        if neu[0]:
+            neu[0] = False
+            bild.groesse()
+            schritt(neu=True)
+        bild.anfang()
+        schritt()
+        bild.ende()
+        time.sleep(max(0, takt - (time.monotonic() - t)))
+
+
+# ---------------------------------------------------------------- Regen
+
+KANJI = ("日一国人年大十二本中長出三時行見月後前生五間上東四今金九入学高円子外八六下来気小七山話女北"
+         "午百書先名川千水半男西電校語土木聞食車何南万毎白天母火右読友左休父雨")
+SAETZE = {
+    "matrix": ([chr(c) for c in range(0x30A1, 0x30F7)] + list("0123456789"), 2),   # Katakana: doppelt breit
+    "hex":    (list("0123456789ABCDEF"), 1),
+    "kanji":  (list(KANJI), 2),
+    "runen":  [chr(c) for c in range(0x16A0, 0x16EB)],
+    "ogham":  [chr(c) for c in range(0x1681, 0x169B)],
+}
+for k in ("runen", "ogham"):
+    SAETZE[k] = (SAETZE[k], 1)
+
+
+def regen(satz):
+    zeichen, breite = SAETZE.get(satz, SAETZE["matrix"])
+    bild = Bild()
+    tropfen = []   # [x, kopf_y, laenge, tempo, teil]
+
+    def schritt(neu=False):
+        if neu:
+            tropfen.clear()
+        spalten = bild.spalten // breite
+        # neue Tropfen: dünn gesät, damit es ruhig bleibt
+        for _ in range(max(1, spalten // 25)):
+            if random.random() < 0.4:
+                tropfen.append([random.randrange(spalten) * breite, -1, random.randint(6, bild.zeilen // 2 + 6),
+                                random.choice((1, 1, 1, 2)), 0.0])
+        for t in tropfen[:]:
+            t[4] += t[3] / 2
+            while t[4] >= 1:
+                t[4] -= 1
+                x, y, laenge = t[0], t[1], t[2]
+                if y >= 0:   # alter Kopf wird Spur: blau, selten pink
+                    farbe = PINK if random.random() < 0.03 else BLAU
+                    bild.setze(x, y, random.choice(zeichen), farbe)
+                y += 1
+                t[1] = y
+                bild.setze(x, y, random.choice(zeichen), WEISS)
+                ende = y - laenge
+                if ende >= 0:
+                    bild.setze(x, ende, " " * breite)
+                if ende >= bild.zeilen:
+                    tropfen.remove(t)
+                    break
+
+    schleife(schritt, bild)
+
+
+# ---------------------------------------------------------------- Tetris
+
+STEINE = {   # Form (Zellen), Farbe klassisch
+    "I": ([(0, 1), (1, 1), (2, 1), (3, 1)], "#00f0f0"),
+    "O": ([(1, 0), (2, 0), (1, 1), (2, 1)], "#f0f000"),
+    "T": ([(1, 0), (0, 1), (1, 1), (2, 1)], "#a000f0"),
+    "S": ([(1, 0), (2, 0), (0, 1), (1, 1)], "#00f000"),
+    "Z": ([(0, 0), (1, 0), (1, 1), (2, 1)], "#f00000"),
+    "J": ([(0, 0), (0, 1), (1, 1), (2, 1)], "#0000f0"),
+    "L": ([(2, 0), (0, 1), (1, 1), (2, 1)], "#f0a000"),
+}
+
+
+def drehungen(form):
+    """Alle eindeutigen Drehungen, auf (0,0) normiert."""
+    ergebnis, z = [], form
+    for _ in range(4):
+        mx, my = min(x for x, _ in z), min(y for _, y in z)
+        n = tuple(sorted((x - mx, y - my) for x, y in z))
+        if n not in ergebnis:
+            ergebnis.append(n)
+        z = [(-y, x) for x, y in z]
+    return ergebnis
+
+
+DREH = {k: drehungen(v[0]) for k, v in STEINE.items()}
+
+
+class Feld:
+    def __init__(self, b, h):
+        self.b, self.h = b, h
+        self.z = [[None] * b for _ in range(h)]
+
+    def passt(self, form, px, py):
+        for x, y in form:
+            fx, fy = px + x, py + y
+            if fx < 0 or fx >= self.b or fy >= self.h or (fy >= 0 and self.z[fy][fx]):
+                return False
+        return True
+
+    def fallen(self, form, px):
+        py = -4
+        if not self.passt(form, px, py):
+            return None
+        while self.passt(form, px, py + 1):
+            py += 1
+        return py
+
+    def bewerten(self, form, px, py):
+        """Dellacherie-artig: Höhe, Reihen, Löcher, Unebenheit (bekannte Gewichte)."""
+        z = [r[:] for r in self.z]
+        for x, y in form:
+            if y + py < 0:
+                return None
+            z[py + y][px + x] = 1
+        reihen = sum(all(r) for r in z)
+        z = [r for r in z if not all(r)]
+        z = [[None] * self.b for _ in range(reihen)] + z
+        hoehen, loecher = [], 0
+        for x in range(self.b):
+            h, block = 0, False
+            for y in range(self.h):
+                if z[y][x]:
+                    if not block:
+                        h, block = self.h - y, True
+                elif block:
+                    loecher += 1
+            hoehen.append(h)
+        uneben = sum(abs(hoehen[i] - hoehen[i + 1]) for i in range(self.b - 1))
+        return -0.51 * sum(hoehen) + 0.76 * reihen - 0.36 * loecher - 0.18 * uneben
+
+    def bester_zug(self, art):
+        best = None
+        for form in DREH[art]:
+            for px in range(self.b):
+                py = self.fallen(form, px)
+                if py is None:
+                    continue
+                w = self.bewerten(form, px, py)
+                if w is not None and (best is None or w > best[0]):
+                    best = (w, form, px)
+        return best
+
+    def ablegen(self, form, px, py, farbe):
+        for x, y in form:
+            self.z[py + y][px + x] = farbe
+        voll = [i for i, r in enumerate(self.z) if all(r)]
+        for i in voll:
+            del self.z[i]
+            self.z.insert(0, [None] * self.b)
+        return len(voll)
+
+
+def tetris():
+    bild = Bild()
+    spiel = {}
+
+    def neues_spiel():
+        spiel["feld"] = Feld(max(4, bild.spalten // 2), max(4, bild.zeilen))
+        spiel["stein"] = None
+
+    def neuer_stein():
+        f = spiel["feld"]
+        art = random.choice(list(STEINE))
+        zug = f.bester_zug(art)
+        if zug is None:   # Feld voll → von vorn
+            neues_spiel()
+            return
+        _, form, ziel = zug
+        spiel["stein"] = {"art": art, "form": form, "x": ziel, "y": -3, "farbe": fg(STEINE[art][1])}
+
+    def zeichnen():
+        f, s = spiel["feld"], spiel["stein"]
+        aktiv = {}
+        if s:
+            for x, y in s["form"]:
+                aktiv[(s["x"] + x, s["y"] + y)] = s["farbe"]
+        for y in range(f.h):
+            for x in range(f.b):
+                farbe = aktiv.get((x, y)) or f.z[y][x]
+                if farbe:
+                    bild.setze(2 * x, y, "██", farbe)
+                else:
+                    bild.setze(2 * x, y, "  ")
+
+    neues_spiel()
+
+    def schritt(neu=False):
+        if neu:
+            neues_spiel()
+            return
+        f = spiel["feld"]
+        if not spiel["stein"]:
+            neuer_stein()
+            if not spiel["stein"]:
+                zeichnen()
+                return
+        s = spiel["stein"]
+        if f.passt(s["form"], s["x"], s["y"] + 1):
+            s["y"] += 1
+        else:
+            if s["y"] < 0:
+                neues_spiel()
+            else:
+                f.ablegen(s["form"], s["x"], s["y"], s["farbe"])
+                spiel["stein"] = None
+        zeichnen()
+
+    schleife(schritt, bild)
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__.strip())
+        return
+    if a[0] == "_lauf":   # im Panel
+        try:
+            if a[1] == "tetris":
+                tetris()
+            else:
+                regen(a[2] if len(a) > 2 else "matrix")
+        except KeyboardInterrupt:
+            pass
+        return
+    if a[0] == "rain":
+        satz = a[a.index("--set") + 1] if "--set" in a else "matrix"
+        if satz not in SAETZE:
+            sys.exit("unbekannter Satz: %s (matrix|hex|kanji|runen|ogham)" % satz)
+        starte("rain:" + satz)
+    elif a[0] in ("tetris", "clock", "off"):
+        starte(a[0])
+    elif a[0] == "next":
+        z = gespeichert()
+        i = REIHE.index(z) if z in REIHE else -1
+        starte(REIHE[(i + 1) % len(REIHE)])
+    elif a[0] == "start":
+        starte(gespeichert())
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()
