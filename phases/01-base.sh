@@ -17,6 +17,20 @@ snapper -c root set-config TIMELINE_CREATE=no NUMBER_LIMIT=20 NUMBER_LIMIT_IMPOR
 systemctl enable --now snapper-cleanup.timer >/dev/null
 snap "clean-minimal"
 
+info "01 – Text-Konsole: agetty statt kmscon"
+# kmscon hält /dev/dri/card1 fest → Hyprland/SDDM bekommen keine GPU ("Device or resource busy").
+# Nicht in packages.txt, kam mit der Minimal-Installation.
+if rpm -q kmscon >/dev/null 2>&1; then
+  systemctl disable kmsconvt@tty1.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/autovt@.service
+  dnf remove -y kmscon
+  ok "kmscon entfernt"
+fi
+systemctl enable getty@tty1.service >/dev/null
+[ -e /etc/systemd/system/autovt@.service ] || ln -s /usr/lib/systemd/system/getty@.service /etc/systemd/system/autovt@.service
+systemctl daemon-reload
+ok "Konsolen laufen über agetty (autovt@ → getty@)"
+
 info "01 – Netz, Bluetooth, Strom"
 require_pkgs NetworkManager NetworkManager-wifi bluez linux-firmware power-profiles-daemon
 systemctl enable --now NetworkManager bluetooth power-profiles-daemon >/dev/null
