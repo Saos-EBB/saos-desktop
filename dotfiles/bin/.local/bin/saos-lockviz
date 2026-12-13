@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Liest cava-Raw-ASCII (Zeile = "v1;v2;…;") von stdin und schreibt die Balken als
+Blocktext nach $XDG_RUNTIME_DIR/saos-lockviz.txt. hyprlock zeigt die Datei als Label.
+Stille → leere Datei (nichts zu sehen). Farbe je Zeile: unten blau #4d8dff → oben pink #ff5fa2."""
+import os
+import select
+import sys
+
+ZEILEN = 24
+TEILE = " ▁▂▃▄▅▆▇█"
+ZIEL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "saos-lockviz.txt")
+TMP = ZIEL + ".tmp"
+
+
+def mischen(a, b, t):
+    a = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+# Zeilenfarben von oben (pink) nach unten (blau), wie der cava-Verlauf auf dem Desktop
+FARBEN = [mischen("#4d8dff", "#ff5fa2", r / (ZEILEN - 1)) for r in range(ZEILEN - 1, -1, -1)]
+
+
+def schreiben(text):
+    with open(TMP, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(TMP, ZIEL)
+
+
+schreiben("")
+leer = True
+puffer = ""
+while True:
+    # Watchdog: 1 s ohne neuen Frame (cava schläft/endet) → Anzeige leeren
+    bereit, _, _ = select.select([sys.stdin], [], [], 1.0)
+    if not bereit:
+        if not leer:
+            schreiben("")
+            leer = True
+        continue
+    stueck = os.read(sys.stdin.fileno(), 65536).decode("ascii", "ignore")
+    if not stueck:
+        break
+    puffer += stueck
+    if "\n" not in puffer:
+        continue
+    *fertig, puffer = puffer.split("\n")
+    zeile = fertig[-1]  # nur den neuesten Frame zeichnen
+    try:
+        werte = [int(v) for v in zeile.strip().strip(";").split(";") if v]
+    except ValueError:
+        continue
+    if not any(werte):
+        if not leer:
+            schreiben("")
+            leer = True
+        continue
+    leer = False
+    reihen = []
+    for i, r in enumerate(range(ZEILEN - 1, -1, -1)):  # oben → unten, feste Höhe
+        zeile = " ".join(TEILE[max(0, min(8, v - r * 8))] for v in werte).rstrip()
+        reihen.append(f'<span foreground="{FARBEN[i]}">{zeile}</span>' if zeile else "")
+    # Pango-Markup: Zeilen minimal überlappen, sonst Kantennähte zwischen den Blöcken (Skalierung 0.75)
+    schreiben('<span line_height="0.96">' + "\n".join(reihen) + "</span>")
+schreiben("")

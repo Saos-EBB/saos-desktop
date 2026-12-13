@@ -1,0 +1,25 @@
+; SAOS – cava für den Sperrbildschirm (saos-lock → saos-lockviz → hyprlock-Label)
+; Gleiche Optik wie der Desktop: schmal (1 Zeichen Balken, 1 Leerzeichen), Verlauf blau → pink (saos-lockviz).
+
+[general]
+framerate = 20
+bars = 128
+sleep_timer = 3
+
+[input]
+; Fedora-cava ist ohne pipewire gebaut → pulse (pipewire-pulse)
+method = pulse
+source = auto
+
+[output]
+method = raw
+raw_target = /dev/stdout
+data_format = ascii
+; 24 Zeilen × 8 Teilhöhen (▁…█)
+ascii_max_range = 192
+bar_delimiter = 59
+frame_delimiter = 10
+channels = stereo
+
+[smoothing]
+noise_reduction = 77

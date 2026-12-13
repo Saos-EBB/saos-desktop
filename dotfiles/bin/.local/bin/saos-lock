@@ -35,14 +35,11 @@ echo "$i" > "$STATE/uhr-index"
 # hyprlock.conf liest diese Datei per "source"
 echo "\$uhrfont = ${SCHRIFTEN[$i]}" > "$CACHE/hyprlock-uhr.conf"
 
-# EKG-Linie für den Sperrbildschirm: saos-lockpuls schreibt eine Textdatei, hyprlock zeigt sie als Label
-PULS=""
-if [ -x "$HOME/.local/bin/saos-lockpuls" ]; then
-  setsid "$HOME/.local/bin/saos-lockpuls" >/dev/null 2>&1 &
-  PULS=$!
-fi
+# Visualizer für den Sperrbildschirm: cava (raw) → saos-lockviz → Textdatei → hyprlock-Label
+setsid sh -c 'cava -p "$HOME/.config/cava/saos-lock" | "$HOME/.local/bin/saos-lockviz"' >/dev/null 2>&1 &
+VIZ=$!
 
 hyprlock
 
-[ -n "$PULS" ] && kill -- -"$PULS" 2>/dev/null
-rm -f "${XDG_RUNTIME_DIR:-/tmp}/saos-lockpuls.txt"
+kill -- -"$VIZ" 2>/dev/null
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/saos-lockviz.txt"
