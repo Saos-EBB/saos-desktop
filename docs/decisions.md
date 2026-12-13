@@ -57,6 +57,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **Emacs-Autocomplete (C-'):** `lisp/saos-fim.el` (eingebaut: url, json, Overlays) fragt `llama-server /infill` auf 127.0.0.1:8012, Vorschlag grau, TAB übernimmt. C-' startet/stoppt den User-Dienst `llama-fim.service` → `saos-llama-fim` (Qwen2.5-Coder 1.5B aus `~/.local/share/llama-models/fim`, Parameter wie das alte Zed-Setup). llama-server wird in `~/.local/opt/llama.cpp/current/` oder im PATH gesucht – **funktioniert erst, wenn Saos llama.cpp installiert hat.**
 
+- **llama.cpp:** offizielles Release `llama-b13171-bin-ubuntu-vulkan-x64` (GitHub ggml-org/llama.cpp, sha256 40233e45…08b0) nach `~/.local/opt/llama.cpp/b13171`, `current` → b13171 – wie das alte Setup. Nicht das Fedora-Paket `llama-cpp`: das ist für ROCm/HIP gebaut (+5 GB ROCm), und die iGPU gfx90c wird von ROCm nicht unterstützt → nur CPU. Vulkan läuft über Mesa RADV. Braucht `openssl3-libs` (Ubuntu-Build linkt libssl.so.3). Gemessen (Qwen2.5-Coder 1.5B Q8): GPU pp 367 / tg 23 t/s, nur CPU 249 / 20 t/s; Autocomplete-Antwort ~1,1 s.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
