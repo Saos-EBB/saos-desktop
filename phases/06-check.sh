@@ -14,7 +14,7 @@ grep -oE '^[A-Za-z0-9][^ #]*' "$REPO/packages-basis.txt" | sort -u > "$tmp/basis
 fehlt=$(while read -r p; do rpm -q "$p" >/dev/null 2>&1 || echo "$p"; done < "$tmp/keep")
 [ -z "$fehlt" ] && ok "alle $(wc -l < "$tmp/keep") Pakete der Keep-Liste installiert" || fail "nicht installiert: $(echo $fehlt)"
 # Was auf der Liste steht, soll autoremove nie als bloße Abhängigkeit wegräumen
-xargs -a "$tmp/keep" dnf mark user >/dev/null 2>&1 || true
+xargs -a "$tmp/keep" dnf mark -y user >/dev/null 2>&1 < /dev/null || true
 dnf repoquery --userinstalled --qf '%{name}\n' 2>/dev/null | sort -u > "$tmp/user"
 extra=$(comm -23 "$tmp/user" "$tmp/keep" | comm -23 - "$tmp/basis")
 [ -z "$extra" ] && ok "nichts installiert, was nicht in packages.txt steht" || fail "installiert, aber nicht in packages.txt: $(echo $extra)"
