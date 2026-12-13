@@ -27,3 +27,17 @@ for p in typescript typescript-language-server vscode-langservers-extracted; do
   "$MISE" exec -- npm ls -g --depth=0 "$p" >/dev/null 2>&1 || "$MISE" exec -- npm i -g "$p"
 done
 ok "Node $("$MISE" exec -- node -v), Sprachserver da"
+
+# agent-tile (Super+A) und local-tile (Meta+Q): Electron-Apps einmalig bauen.
+# npm führt Installations-Skripte nicht mehr ungefragt aus → Electron-Download von Hand,
+# node-pty per electron-rebuild (braucht gcc-c++). Nur wenn noch nicht gebaut.
+for t in agent-tile local-tile; do
+  app="$HOME/dev/$t/app"
+  [ -d "$app" ] || { warn "$t fehlt in ~/dev – übersprungen"; continue; }
+  if [ ! -x "$app/node_modules/electron/dist/electron" ]; then
+    ( cd "$app" && "$MISE" exec -- npm install --no-audit --no-fund >/dev/null \
+      && "$MISE" exec -- node node_modules/electron/install.js \
+      && "$MISE" exec -- npm run rebuild >/dev/null ) || die "$t: Build fehlgeschlagen"
+  fi
+  ok "$t gebaut (Electron $("$app/node_modules/.bin/electron" --version 2>/dev/null))"
+done
