@@ -1,17 +1,19 @@
 import QtQuick
 
-// Text-Knopf im Leisten-Stil: grau, beim Überfahren hell, optional hervorgehoben.
+// Text-Knopf der Leiste: Mexican Pride, normal pink, ausgewählt/überfahren blau,
+// hervorgehoben in eigener Farbe (z. B. Akku-Warnung hell).
 // Links-Klick → links(), Rechts-Klick → rechts().
 Text {
     id: e
     property bool hervor: false
-    property color hervorFarbe: Farben.akzent
+    property bool gewaehlt: false
+    property color hervorFarbe: Farben.text
     signal links()
     signal rechts()
 
-    color: hervor ? hervorFarbe : (maus.containsMouse ? Farben.text : Farben.gedimmt)
-    font.family: Farben.schrift
-    font.pixelSize: Farben.groesse + 2
+    color: hervor ? hervorFarbe : (gewaehlt || maus.containsMouse ? Farben.akzent : Farben.akzent2)
+    font.family: Farben.leistenSchrift
+    font.pixelSize: 18
     leftPadding: 10
     rightPadding: 10
     verticalAlignment: Text.AlignVCenter

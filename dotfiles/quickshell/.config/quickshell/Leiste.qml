@@ -2,7 +2,7 @@ import Quickshell
 import Quickshell.Hyprland
 import QtQuick
 
-// Leiste oben, eine je Monitor. Nur Text, keine Icons.
+// Leiste oben, eine je Monitor. Nur Text, keine Icons. Schrift Mexican Pride, normal pink, aktiv blau.
 // Links: Arbeitsflächen · Mitte: Uhr · Rechts: TIMER VOL BT NET BAT
 // Klick auf VOL/BT/NET/BAT = Einzelkachel, Rechtsklick = Auswahlkachel SYSTEM (auch Meta+#).
 PanelWindow {
@@ -32,7 +32,7 @@ PanelWindow {
                 visible: modelData.id > 0 && modelData.monitor?.name === leiste.screen?.name
                 height: parent.height
                 text: modelData.name
-                hervor: modelData.active
+                gewaehlt: modelData.active
                 onLinks: modelData.activate()
             }
         }
@@ -43,9 +43,9 @@ PanelWindow {
     Text {
         anchors.centerIn: parent
         text: Qt.formatDateTime(uhr.date, "HH:mm")
-        color: Farben.text
+        color: Farben.akzent2
         // fest "Mexican Pride" wie im alten System (Saos 05.12.2026: in der Leiste keine wechselnden Schriften)
-        font.family: "Mexican Pride"
+        font.family: Farben.leistenSchrift
         font.pixelSize: 22
     }
 
@@ -57,8 +57,7 @@ PanelWindow {
             height: parent.height
             visible: Status.timer !== ""
             text: Status.timer
-            hervor: true
-            hervorFarbe: Farben.akzent2
+            gewaehlt: true
             onLinks: Status.starte([Quickshell.env("HOME") + "/.local/bin/saos-timer"])
         }
         Etikett {
@@ -87,8 +86,7 @@ PanelWindow {
             height: parent.height
             visible: Status.hatAkku
             text: "BAT " + Status.akkuLeiste + (Status.laedt ? "+" : "")   // relativ zur Ladegrenze
-            hervor: !Status.laedt && Status.akkuProzent <= 20
-            hervorFarbe: Farben.akzent2
+            hervor: !Status.laedt && Status.akkuProzent <= 20   // Warnung: hell (text), fällt neben pink/blau auf
             onLinks: Status.kachel("bat")
             onRechts: leiste.sammel()
         }

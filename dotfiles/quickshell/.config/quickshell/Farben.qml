@@ -12,6 +12,7 @@ Singleton {
     readonly property color akzent:   "#4d8dff"
     readonly property color akzent2:  "#ff5fa2"
     readonly property string schrift: "JetBrains Mono"
+    readonly property string leistenSchrift: "Mexican Pride"   // ganze Leiste (Saos 13.12.2026)
     readonly property int groesse:    11
     readonly property int leiste:     28   // Höhe der Leiste; Kachel-Regeln in hyprland.lua rechnen damit
 }
