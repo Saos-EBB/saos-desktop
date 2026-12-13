@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "SAOS",
+  "version": "2.0",
+  "description": "SAOS – Schwarz #0b0b0d, Fläche #141418, Akzent blau #4d8dff",
+  "theme": {
+    "colors": {
+      "frame": [11, 11, 13],
+      "frame_inactive": [11, 11, 13],
+      "frame_incognito": [11, 11, 13],
+      "frame_incognito_inactive": [11, 11, 13],
+      "toolbar": [20, 20, 24],
+      "toolbar_text": [230, 230, 234],
+      "toolbar_button_icon": [230, 230, 234],
+      "tab_text": [230, 230, 234],
+      "tab_background_text": [138, 138, 148],
+      "tab_background_text_inactive": [138, 138, 148],
+      "bookmark_text": [138, 138, 148],
+      "omnibox_background": [11, 11, 13],
+      "omnibox_text": [230, 230, 234],
+      "ntp_background": [11, 11, 13],
+      "ntp_text": [230, 230, 234],
+      "ntp_link": [77, 141, 255],
+      "ntp_header": [42, 42, 48],
+      "button_background": [20, 20, 24, 1]
+    },
+    "properties": {
+      "ntp_background_alignment": "center"
+    }
+  }
+}

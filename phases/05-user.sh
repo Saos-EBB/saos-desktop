@@ -2,7 +2,10 @@
 # Phase 05, Teil User: Emacs-Config, Bash-Aliase, Tree-sitter-Grammatiken, Node/LSP prüfen.
 source "$(dirname "$0")/../lib/user.sh"
 
-verlinke emacs bash
+verlinke emacs bash brave
+
+# Dunkel für GTK/Portal: Brave und Webseiten (prefers-color-scheme) folgen dem
+gsettings set org.gnome.desktop.interface color-scheme prefer-dark
 
 # Tree-sitter-Grammatiken einmalig bauen (braucht git + gcc), landen in ~/.config/emacs/tree-sitter
 emacs --batch -Q --eval '

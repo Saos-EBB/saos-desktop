@@ -47,6 +47,9 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **Spiele (13.12.2026):** Archive nach `~/Spiele` entpackt (BlackOps + `blackops-prefix`, Skate-3-ISO). **Skate 3 Recomp v2.1.1 nativ für Linux** (github.com/mchughalex/skate3recomp, BSD-3) statt der alten Windows-Version über Proton; liegt in `~/Spiele/skate3recomp` (das Spiel entpackt seine Dateien neben das Programm, deshalb nicht /opt). Spielstand aus dem alten Proton-Prefix nach `saves/` (Portable-Saves laut README). SK3-Kachel startet die native Version, `SKATE3_INSTALL_ISO` zeigt auf das ISO. **wine** in packages.txt für BlackOps.
 
+- **Brave dunkel + Theme:** `gsettings … color-scheme prefer-dark` (über xdg-desktop-portal-gtk: Brave und Webseiten mit `prefers-color-scheme` werden dunkel). Theme `system/brave-theme` (Neufärbung des alten saos-desktop/brave-theme auf die Tokens), einmalig von Hand als entpackte Erweiterung laden – Chromium-Builds laden `--load-extension` nicht mehr zuverlässig.
+- **YT-Kachel:** Erweiterung `~/dev/saos-desktop/apps/yt-skin` muss entpackt geladen sein (sonst nur robots.txt). Ihre ID hängt am Pfad: neu `kggppckbieinelbkkijcmcbioimakjpp` (sha256 des Pfads, gegen die alte ID unter /home/OLDUSER geprüft). `dotfiles/brave/…/NativeMessagingHosts/dev.saos.bass.json` zeigt auf `/home/USER/.local/bin/saos-bass-host`.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
