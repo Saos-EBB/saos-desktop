@@ -59,6 +59,7 @@ chafa                     # fedora | Bild-Vorschau im Terminal, optional in mc e
 keepassxc                 # fedora | Passwörter als .kdbx-Datei, Brave-Integration
 steam                     # RPM Fusion nonfree | Games (nur User USER)
 wine                      # fedora | BlackOps (PC) mit eigenem Prefix ~/Spiele/blackops-prefix
+gocryptfs                 # fedora | Tresor: ~/private/vault.crypt → ~/Tresor (Fotos/Videos)
 # Battle.net              -> entfällt (Saos, 13.12.2026)
 
 ## --- Hintergrund + Visualizer -------------------------------------
