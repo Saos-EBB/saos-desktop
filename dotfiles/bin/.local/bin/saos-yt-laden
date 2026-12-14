@@ -7,7 +7,9 @@
 # Gibt bei Erfolg den Titel auf stdout aus. Aufgerufen von saos-bass-host, in eigener Session (überlebt den Host).
 import os, shutil, subprocess, sys, tempfile
 
-YTDLP = os.environ.get("SAOS_YTDLP", os.path.expanduser("~/.local/bin/yt-dlp"))
+# eigenes yt-dlp in ~/.local/bin (neuer als das Paket), sonst das aus dem PATH (auf F45: /usr/bin/yt-dlp aus dnf)
+_eigen = os.path.expanduser("~/.local/bin/yt-dlp")
+YTDLP = os.environ.get("SAOS_YTDLP") or (_eigen if os.path.exists(_eigen) else shutil.which("yt-dlp") or "yt-dlp")
 ziel, marke, vid = sys.argv[1:4]
 von, bis = (float(sys.argv[4]), float(sys.argv[5])) if len(sys.argv) > 5 else (None, None)
 
