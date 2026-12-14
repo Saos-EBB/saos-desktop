@@ -26,7 +26,8 @@ Meta+1…5 | zur Arbeitsfläche
 Meta+Shift+1…5 | Fenster dorthin
 Meta+E | leere Fläche / zurück
 # Kacheln
-Meta+# | System-Auswahl NET BT VOL BAT
+Meta+# | System-Auswahl NET BT VOL BAT DATA
+Meta+# → DATA | Downloads/Übertragungen: p Pause, w Weiter, x x Kill
 Meta+´ | dieser Spickzettel
 Meta+Ä / Ö / Ü | NET / BT / BAT
 Meta+^ | offene Ports

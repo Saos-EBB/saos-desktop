@@ -491,7 +491,13 @@ hl.window_rule({
 hl.window_rule({
     name  = "saos-tile-system",
     match = { class = "^saos-tile$", title = "^SYSTEM$" },
-    size  = { 420, 270 },
+    size  = { 420, 330 },
+})
+-- DATA (Downloads/Übertragungen, über Meta+# oder `saos-tile data`): breiter für Dateinamen/Raten
+hl.window_rule({
+    name  = "saos-tile-data",
+    match = { class = "^saos-tile$", title = "^DATA$" },
+    size  = { 620, 560 },
 })
 -- Spickzettel KEYS (Meta+´): Auswahl kompakt, saos-keys-tile vergrößert für den Zettel selbst
 hl.window_rule({

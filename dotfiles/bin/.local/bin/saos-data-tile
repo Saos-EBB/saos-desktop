@@ -1,0 +1,813 @@
+#!/usr/bin/env python3
+# DATA-Kachel (Meta+# → DATA, oder `saos-tile data`): laufende Downloads und Übertragungen
+# auf/von externen Geräten, jede Sekunde neu: Rate, Menge und – wenn ermittelbar – Größe, %, Restzeit.
+#
+# Woher die Zahlen kommen (kein root, nur /proc und /sys):
+#   Downloads   eigene Prozesse wie curl, wget, aria2c, yt-dlp, git clone/fetch/pull, pip/npm install,
+#               rclone, podman pull, `llama download` … inkl. Kindprozesse. Rate = Zuwachs von wchar
+#               (/proc/<pid>/io) bzw. der Zieldatei; Zieldatei = schreibend offene Datei in /proc/<pid>/fd.
+#   Browser     Brave: *.crdownload (offen im Brave-Hauptprozess oder frisch im Download-Ordner),
+#               Rate über Dateiwachstum. Nur Anzeige – ein Signal würde den ganzen Browser treffen.
+#   Extern      jeder eigene Prozess (cp, mv, rsync, dd, pv, tar, mc …), der eine Datei auf einem
+#               Wechseldatenträger offen hat (USB, removable=1, SD-Karte, /run/media, gvfs) oder das
+#               Gerät selbst (/dev/sdX). Größe/%: Lese-Position der Quelldatei (fdinfo pos) / ihre Größe.
+#   Geräte      Lese-/Schreibrate je externem Gerät aus /proc/diskstats; „puffer“ = Dirty+Writeback aus
+#               /proc/meminfo (gesamt, noch nicht auf die Platten geschrieben).
+#
+# Tasten: ↑↓/jk/1-9 wählen, p Pause (SIGSTOP), w Weiter (SIGCONT), Leertaste Pause/Weiter,
+#         x zweimal Kill (SIGTERM, nach 3 s SIGKILL), q/Esc zu. Nur Prozesse des eigenen Users.
+# Test/Fehlersuche: `saos-data-tile --einmal` druckt einen Stand (2 Messungen, 1 s Abstand).
+# `saos-data-tile --kurz`: eine Zeile für die Auswahl in saos-sammel-tile (ohne Raten, schnell).
+# SAOS_DATA_EXTERN=/pfad[:/pfad2] behandelt diese Pfade zusätzlich wie externe Geräte (zum Testen).
+import os
+import re
+import select
+import signal
+import sys
+import termios
+import time
+import tty
+import unicodedata
+
+UID = os.getuid()
+SELBST = os.getpid()
+
+# Farben = SAOS-Tokens (wie saos-tile-lib)
+LILA = "\x1b[38;2;77;141;255m"
+TEXT = "\x1b[38;2;230;230;234m"
+GRAU = "\x1b[38;2;138;138;148m"
+TINTE = "\x1b[38;2;42;42;48m"
+FLAECHE = "\x1b[48;2;20;20;24m"
+FETT = "\x1b[1m"
+AUS = "\x1b[0m"
+
+# ---------- Erkennung ----------
+DL_IMMER = {"curl", "wget", "wget2", "aria2c", "yt-dlp", "yt-dlp_linux", "youtube-dl", "gallery-dl",
+            "axel", "scp", "sftp", "lftp"}
+DL_MIT = {  # Programm → Unterbefehle, die einen Download bedeuten
+    "git": {"clone", "fetch", "pull"},
+    "pip": {"install", "download"}, "pip3": {"install", "download"},
+    "uv": {"pip", "sync", "add"},
+    "npm": {"install", "i", "ci", "add"}, "pnpm": {"install", "i", "add"},
+    "yarn": {"install", "add"}, "bun": {"install", "i", "add"},
+    "rclone": {"copy", "copyto", "sync", "move", "moveto"},
+    "podman": {"pull"}, "docker": {"pull"}, "skopeo": {"copy"},
+    "ollama": {"pull"}, "llama": {"download", "pull"},
+    "hf": {"download"}, "huggingface-cli": {"download"},
+    "flatpak": {"install", "update"},
+}
+KOPIER = {"cp", "mv", "rsync", "dd", "pv", "tar", "bsdtar", "cat", "install", "ddrescue",
+          "7z", "7za", "zip", "unzip", "gzip", "xz", "zstd", "pigz", "rclone", "mc", "scp"}
+BROWSER = {"brave", "brave-browser", "chrome", "chromium", "chromium-browser", "firefox", "librewolf"}
+# Nie per Signal anfassen (nur Anzeige): Browser und Teile der Sitzung
+GESCHUETZT = BROWSER | {"kitty", "Hyprland", "qs", "quickshell", "emacs", "systemd", "Xwayland",
+                         "pipewire", "pipewire-pulse", "wireplumber", "dbus-broker", "dbus-daemon",
+                         "electron", "hypridle", "hyprlock", "sshd"}
+TEIL_ENDUNGEN = (".crdownload", ".part")
+
+
+def lesen(pfad, default=""):
+    try:
+        with open(pfad, "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return default
+
+
+def ausweg(s):  # \040 usw. aus mountinfo
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def download_ordner():
+    d = os.path.expanduser("~/Downloads")
+    for z in lesen(os.path.expanduser("~/.config/user-dirs.dirs")).splitlines():
+        if z.startswith("XDG_DOWNLOAD_DIR="):
+            d = z.split("=", 1)[1].strip().strip('"').replace("$HOME", os.path.expanduser("~"))
+    return d
+
+
+DL_ORDNER = download_ordner()
+
+
+class Geraete:
+    """Externe Blockgeräte, ihre Mounts, und Pfad → Gerät."""
+
+    def __init__(self):
+        self.disks = {}      # disk → {"label", "mounts"}
+        self.name_zu = {}    # disk/partition/dm-Name → disk
+        self.mounts = []     # (mountpunkt, disk-oder-None, label), längste zuerst
+        for name in sorted(os.listdir("/sys/block")):
+            if name.startswith(("loop", "zram", "ram", "dm-", "md", "nbd", "nvme")) and \
+                    "/usb" not in os.path.realpath("/sys/block/" + name):
+                continue
+            basis = "/sys/block/" + name
+            rm = lesen(basis + "/removable").strip() == "1"
+            usb = "/usb" in os.path.realpath(basis)
+            if not (rm or usb or name.startswith("mmcblk")):
+                continue
+            if lesen(basis + "/size", "0").strip() in ("", "0"):
+                continue  # leerer Kartenleser/Laufwerk ohne Medium
+            modell = (lesen(basis + "/device/vendor").strip() + " " + lesen(basis + "/device/model").strip()).strip()
+            if name.startswith("mmcblk"):
+                modell = "SD-Karte"
+            self.disks[name] = {"label": modell or name, "mounts": []}
+            teile = [name] + [t for t in os.listdir(basis) if t.startswith(name)]
+            for t in teile:
+                self.name_zu[t] = name
+                tb = basis if t == name else basis + "/" + t
+                try:
+                    for h in os.listdir(tb + "/holders"):  # LUKS/LVM auf dem Stick
+                        self.name_zu[h] = name
+                except OSError:
+                    pass
+        for z in lesen("/proc/self/mountinfo").splitlines():
+            f = z.split()
+            if len(f) < 10:
+                continue
+            mp = ausweg(f[4])
+            rest = z.split(" - ", 1)[1].split() if " - " in z else []
+            quelle = rest[1] if len(rest) > 1 else ""
+            try:
+                blk = os.path.basename(os.readlink("/sys/dev/block/" + f[2]))
+            except OSError:
+                blk = os.path.basename(quelle) if quelle.startswith("/dev/") else ""
+            disk = self.name_zu.get(blk)
+            if disk:
+                self.disks[disk]["mounts"].append(mp)
+                label = os.path.basename(mp) if mp.startswith("/run/media/") else self.disks[disk]["label"]
+                self.mounts.append((mp, disk, label))
+            elif mp.startswith("/run/media/"):
+                self.mounts.append((mp, None, os.path.basename(mp)))
+        self.mounts.append((f"/run/user/{UID}/gvfs", None, "gvfs"))
+        for p in filter(None, os.environ.get("SAOS_DATA_EXTERN", "").split(":")):
+            self.mounts.append((p.rstrip("/") or "/", None, os.path.basename(p.rstrip("/")) or p))
+        self.mounts.sort(key=lambda m: -len(m[0]))
+        for d in self.disks.values():
+            mp = next((m for m in d["mounts"] if m.startswith("/run/media/")), None)
+            if mp:
+                d["label"] = os.path.basename(mp)
+
+    def von_pfad(self, pfad):
+        """Label des externen Ziels für einen fd-Pfad, sonst None."""
+        if pfad.startswith("/dev/"):
+            n = os.path.basename(pfad)
+            if n in self.name_zu:
+                return self.disks[self.name_zu[n]]["label"]
+            return None
+        for mp, _disk, label in self.mounts:
+            if pfad == mp or pfad.startswith(mp + "/"):
+                return label
+        return None
+
+    def gibt_es(self):
+        return bool(self.disks) or len(self.mounts) > 1
+
+
+# ---------- Prozesse ----------
+def proc_stat(pid):
+    s = lesen(f"/proc/{pid}/stat")
+    if not s:
+        return None
+    r = s.rindex(")")
+    f = s[r + 2:].split()
+    return {"comm": s[s.index("(") + 1:r], "state": f[0], "ppid": int(f[1]), "start": int(f[19])}
+
+
+def proc_io(pid):
+    w = {}
+    for z in lesen(f"/proc/{pid}/io").splitlines():
+        k, _, v = z.partition(":")
+        w[k] = int(v)
+    return w.get("rchar", 0), w.get("wchar", 0)
+
+
+def cmdline(pid):
+    return [a for a in lesen(f"/proc/{pid}/cmdline").split("\0") if a]
+
+
+def werkzeug(comm, argv):
+    """(name, ist_download) aus comm/argv; Python/Node-Hüllen aufgelöst."""
+    a0 = os.path.basename(argv[0]) if argv else comm
+    namen = [comm, a0.split()[0] if a0 else comm]
+    rest = argv[1:]
+    if comm.startswith("python") or a0.startswith("python"):
+        if "-m" in argv:
+            i = argv.index("-m")
+            if i + 1 < len(argv):
+                namen.insert(0, argv[i + 1]); rest = argv[i + 2:]
+        else:
+            echte = [x for x in argv[1:] if not x.startswith("-")]
+            if echte:
+                namen.insert(0, os.path.basename(echte[0])); rest = argv[argv.index(echte[0]) + 1:]
+    elif comm in ("node", "MainThread") or a0 == "node":
+        echte = [x for x in argv[1:] if not x.startswith("-")]
+        if echte:
+            n = os.path.basename(echte[0]).replace("-cli.js", "").replace(".js", "")
+            namen.insert(0, n); rest = argv[argv.index(echte[0]) + 1:]
+    if len(argv) == 1 and " " in argv[0]:  # Prozesstitel wie „npm install“
+        teile = argv[0].split()
+        namen.insert(0, os.path.basename(teile[0])); rest = teile[1:]
+    for n in namen:
+        if n in DL_IMMER:
+            return n, True
+        if n in DL_MIT:
+            cmd = [x for x in rest[:8] if not x.startswith("-")]
+            treffer = next((c for c in cmd if c in DL_MIT[n]), None)
+            if treffer:
+                return f"{n} {treffer}", True
+    return comm, False
+
+
+def fds(pid):
+    """[(pfad, schreibend, pos)] für Dateien und Blockgeräte."""
+    out = []
+    try:
+        liste = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return out
+    for fd in liste:
+        try:
+            p = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if not p.startswith("/") or p.endswith(" (deleted)") or \
+                p.startswith(("/proc/", "/sys/", "/dev/pts", "/dev/tty", "/dev/null", "/dev/dri",
+                              "/dev/shm", "/dev/urandom", "/dev/random", "/usr/", "/memfd:")):
+            continue
+        if p.startswith("/dev/") and not re.match(r"/dev/(sd|mmcblk|sr|mapper/|dm-)", p):
+            continue
+        info = lesen(f"/proc/{pid}/fdinfo/{fd}")
+        m_pos = re.search(r"^pos:\s*(\d+)", info, re.M)
+        m_fl = re.search(r"^flags:\s*([0-7]+)", info, re.M)
+        if not m_fl:
+            continue
+        acc = int(m_fl.group(1), 8) & 3
+        out.append((p, acc in (1, 2), int(m_pos.group(1)) if m_pos else 0))
+    return out
+
+
+def groesse(pfad):
+    if pfad.startswith("/dev/"):
+        n = os.path.basename(os.path.realpath(pfad))
+        s = lesen(f"/sys/class/block/{n}/size").strip()
+        return int(s) * 512 if s.isdigit() else None
+    try:
+        return os.stat(pfad).st_size
+    except OSError:
+        return None
+
+
+class Messung:
+    def __init__(self):
+        self.alt = {}       # job-key → {"t", "wchar", "done", "mass", "rate", "dateien"}
+        self.alt_io = {}    # (pid, start) → rchar+wchar
+        self.alt_disk = {}  # disk → (t, lesen, schreiben)
+        self.alt_dl = {}    # pfad → (t, größe, letzte_änderung, rate)
+        self.kills = {}     # job-key → (frist, [(pid, start)])
+        self.alt_kand = set()  # (pid, start) der Extern-Kandidaten der letzten Messung
+
+    def scan(self):
+        jetzt = time.monotonic()
+        ger = Geraete()
+        procs = {}
+        for e in os.listdir("/proc"):
+            if not e.isdigit():
+                continue
+            pid = int(e)
+            try:
+                if os.stat(f"/proc/{pid}").st_uid != UID:
+                    continue
+            except OSError:
+                continue
+            st = proc_stat(pid)
+            if st:
+                procs[pid] = st
+        kinder = {}
+        for pid, st in procs.items():
+            kinder.setdefault(st["ppid"], []).append(pid)
+
+        def baum(root):
+            out, stapel = [], [root]
+            while stapel:
+                p = stapel.pop(0)
+                out.append(p)
+                stapel.extend(sorted(kinder.get(p, [])))
+            return out
+
+        kandidaten = {}  # pid → name
+        dl_pids = set()
+        browser_haupt = []
+        io_neu = {}
+        extern_suche = ger.gibt_es()
+        for pid, st in procs.items():
+            if pid == SELBST:
+                continue
+            comm = st["comm"]
+            argv = cmdline(pid)
+            if comm in BROWSER or (argv and os.path.basename(argv[0]) in BROWSER):
+                if not any(a.startswith("--type=") for a in argv):
+                    browser_haupt.append(pid)
+                continue
+            name, ist_dl = werkzeug(comm, argv)
+            if ist_dl:
+                kandidaten[pid] = name; dl_pids.add(pid)
+                continue
+            if not extern_suche or comm in GESCHUETZT:
+                continue
+            io = sum(proc_io(pid))
+            io_neu[(pid, st["start"])] = io
+            vorher = self.alt_io.get((pid, st["start"]))
+            # nur Prozesse mit I/O prüfen – außer Kopierwerkzeugen, bekannten und angehaltenen Jobs
+            # (ein pausierter Job hat kein I/O und darf nicht aus der Liste fallen)
+            if comm in KOPIER or vorher is None or io != vorher or st["state"] == "T" \
+                    or (pid, st["start"]) in self.alt_kand:
+                if any(ger.von_pfad(p) for p, _w, _pos in fds(pid)):
+                    kandidaten[pid] = comm
+        self.alt_io = io_neu
+        self.alt_kand = {(p, procs[p]["start"]) for p in kandidaten if p not in dl_pids}
+
+        # Kandidaten mit Kandidat als Vorfahr → in den obersten einhängen
+        def oberster(pid):
+            top, p, n = pid, procs[pid]["ppid"], 0
+            while p in procs and n < 64:
+                if p in kandidaten:
+                    top = p
+                p, n = procs[p]["ppid"], n + 1
+            return top
+
+        wurzeln = {}
+        for pid in kandidaten:
+            wurzeln.setdefault(oberster(pid), True)
+
+        jobs = []
+        neu_alt = {}
+        for root in wurzeln:
+            st = procs[root]
+            key = (root, st["start"])
+            pids = baum(root)
+            wchar, dateien = 0, []
+            for p in pids:
+                wchar += proc_io(p)[1]
+                dateien.extend(fds(p))
+            name = kandidaten[root]
+            vorher = self.alt.get(key)
+            # Ziel = schreibend offene Datei, die wächst (sonst die größte); Fortschritt = Quelle
+            ziele = [(p, pos) for p, w, pos in dateien if w]
+            quellen = [(p, pos) for p, w, pos in dateien if not w]
+            gr = {}
+            for p, _pos in ziele + quellen:
+                if p not in gr:
+                    gr[p] = groesse(p)
+            alte_gr = vorher["dateien"] if vorher else {}
+
+            def zuwachs(z):
+                p, pos = z
+                g = pos if p.startswith("/dev/") else (gr.get(p) or 0)
+                return (g - alte_gr.get(p, g), g)
+
+            ziel = max(ziele, key=zuwachs)[0] if ziele else None
+            if ziel and vorher and zuwachs(next(z for z in ziele if z[0] == ziel))[0] <= 0 \
+                    and wchar - vorher["wchar"] > 65536:
+                ziel = None  # schreibt woandershin (Pipe), die offene Datei wächst nicht (z. B. geerbtes stderr)
+            quelle = None
+            for p, pos in quellen:
+                g = gr.get(p) or 0
+                if g >= 1 << 20 and 0 < pos <= g:
+                    if quelle is None or (pos - alte_gr.get("<" + p, pos), g) > \
+                            (quelle[1] - alte_gr.get("<" + quelle[0], quelle[1]), quelle[2]):
+                        quelle = (p, pos, g)
+            ext = None
+            for p, w, _pos in dateien:
+                lab = ger.von_pfad(p)
+                if lab and (ext is None or w):
+                    ext = ("→ " if w else "← ") + lab
+                    if w:
+                        break
+            if root not in dl_pids and ext is None:
+                continue
+            total = None
+            if quelle and (root not in dl_pids or not ziel):  # Kopie: Quelle zählt; Download: Ziel
+                done, total, mass = quelle[1], quelle[2], "<" + quelle[0]
+            elif ziel:
+                zp = next(pos for p, pos in ziele if p == ziel)
+                done = zp if ziel.startswith("/dev/") else (gr.get(ziel) or 0)
+                mass = ziel
+            else:
+                done, mass = wchar, "wchar"
+            rate = 0.0
+            if vorher:
+                dt = max(jetzt - vorher["t"], 0.05)
+                d_w = max(wchar - vorher["wchar"], 0)
+                d_m = max(done - vorher["done"], 0) if vorher["mass"] == mass else 0
+                inst = max(d_w, d_m) / dt
+                rate = inst if vorher["rate"] is None else 0.5 * inst + 0.5 * vorher["rate"]
+            pausiert = st["state"] == "T"
+            if pausiert:
+                rate = 0.0
+            alte = {p: (pos if p.startswith("/dev/") else (gr.get(p) or 0)) for p, pos in ziele}
+            alte.update({"<" + p: pos for p, pos in quellen})
+            neu_alt[key] = {"t": jetzt, "wchar": wchar, "done": done, "mass": mass,
+                            "rate": rate if vorher else None, "dateien": alte}
+            jobs.append({
+                "key": key, "pid": root, "name": name, "art": "down" if root in dl_pids else "extern",
+                "datei": os.path.basename(quelle[0] if quelle and not ziel else (ziel or "")) or "",
+                "done": done, "total": total, "rate": rate if vorher else None,
+                "pausiert": pausiert, "ext": ext, "pids": [(p, procs[p]["start"]) for p in pids],
+                "signal": st["comm"] not in GESCHUETZT, "beendet": key in self.kills,
+            })
+        self.alt = neu_alt
+
+        # Browser-Downloads: offen im Hauptprozess + frische Teildateien im Download-Ordner
+        offen_bei_jobs = set()
+        for j in jobs:
+            for p, _s in j["pids"]:
+                offen_bei_jobs.update(x for x, _w, _pos in fds(p))
+        dl_dateien = set()
+        for pid in browser_haupt:
+            dl_dateien.update(p for p, w, _pos in fds(pid) if p.endswith(".crdownload"))
+        try:
+            for n in os.listdir(DL_ORDNER):
+                p = os.path.join(DL_ORDNER, n)
+                if n.endswith(TEIL_ENDUNGEN) and p not in offen_bei_jobs:
+                    try:
+                        if time.time() - os.stat(p).st_mtime < 900:
+                            dl_dateien.add(p)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        neu_dl = {}
+        for p in sorted(dl_dateien):
+            g = groesse(p)
+            if g is None:
+                continue
+            t0, g0, seit, r0 = self.alt_dl.get(p, (None, g, jetzt, None))
+            rate = None
+            if t0 is not None:
+                inst = max(g - g0, 0) / max(jetzt - t0, 0.05)
+                rate = inst if r0 is None else 0.5 * inst + 0.5 * r0
+            if g != g0:
+                seit = jetzt
+            neu_dl[p] = (jetzt, g, seit, rate)
+            name = n = os.path.basename(p)
+            for e in TEIL_ENDUNGEN:
+                n = n[:-len(e)] if n.endswith(e) else n
+            jobs.append({
+                "key": ("datei", p), "pid": None, "art": "browser",
+                "name": "brave" if name.endswith(".crdownload") else "datei",
+                "datei": n, "done": g, "total": None, "rate": rate, "pausiert": False,
+                "steht": jetzt - seit > 5, "ext": ger.von_pfad(p) and "→ " + ger.von_pfad(p),
+                "pids": [], "signal": False, "beendet": False,
+            })
+        self.alt_dl = neu_dl
+
+        # Geräte-Raten
+        geraete = []
+        disk_neu = {}
+        stats = {}
+        for z in lesen("/proc/diskstats").splitlines():
+            f = z.split()
+            if len(f) > 9:
+                stats[f[2]] = (int(f[5]) * 512, int(f[9]) * 512)
+        for name, d in ger.disks.items():
+            r, w = stats.get(name, (0, 0))
+            disk_neu[name] = (jetzt, r, w)
+            alt = self.alt_disk.get(name)
+            rr = rw = None
+            if alt:
+                dt = max(jetzt - alt[0], 0.05)
+                rr, rw = max(r - alt[1], 0) / dt, max(w - alt[2], 0) / dt
+            geraete.append({"name": name, "label": d["label"], "mounts": d["mounts"], "lesen": rr, "schreiben": rw})
+        self.alt_disk = disk_neu
+        mem = dict((z.split(":")[0], int(z.split()[1]) * 1024) for z in lesen("/proc/meminfo").splitlines() if z.split())
+        puffer = mem.get("Dirty", 0) + mem.get("Writeback", 0)
+
+        self.kills_pruefen()
+        reihenfolge = {"down": 0, "browser": 1, "extern": 2}
+        jobs.sort(key=lambda j: (reihenfolge[j["art"]], j["pid"] or 0, j["datei"]))
+        return jobs, geraete, puffer
+
+    # ---------- Signale ----------
+    @staticmethod
+    def lebt(pid, start):
+        st = proc_stat(pid)
+        try:
+            return st is not None and st["start"] == start and os.stat(f"/proc/{pid}").st_uid == UID
+        except OSError:
+            return False
+
+    def signal(self, job, sig):
+        if not job["signal"]:
+            return 0
+        n = 0
+        ziele = job["pids"] if sig != signal.SIGCONT else list(reversed(job["pids"]))
+        for pid, start in ziele:
+            if self.lebt(pid, start):
+                try:
+                    os.kill(pid, sig); n += 1
+                except OSError:
+                    pass
+        return n
+
+    def beenden(self, job):
+        n = self.signal(job, signal.SIGTERM)
+        self.signal(job, signal.SIGCONT)  # angehaltene Prozesse bekommen TERM erst nach CONT
+        self.kills[job["key"]] = (time.monotonic() + 3, job["pids"])
+        return n
+
+    def kills_pruefen(self):
+        for key, (frist, pids) in list(self.kills.items()):
+            leben = [(p, s) for p, s in pids if self.lebt(p, s)]
+            if not leben:
+                del self.kills[key]
+            elif time.monotonic() >= frist:
+                for p, _s in leben:
+                    try:
+                        os.kill(p, signal.SIGKILL)
+                    except OSError:
+                        pass
+                del self.kills[key]
+
+
+# ---------- Anzeige ----------
+def breite(s):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 0 if unicodedata.combining(c) else 1 for c in s)
+
+
+def kuerzen(s, w):
+    if w <= 0:
+        return ""
+    if breite(s) <= w:
+        return s
+    out = ""
+    for c in s:
+        if breite(out + c) > w - 1:
+            break
+        out += c
+    return out + "…"
+
+
+def menge(b):
+    if b is None:
+        return "?"
+    for e, f in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if b >= f:
+            return f"{b / f:.1f} {e}".replace(".", ",") if b < f * 100 else f"{b / f:.0f} {e}"
+    return f"{b:.0f} B"
+
+
+def rate_txt(r):
+    if r is None:
+        return "…"
+    if r < 1e5:
+        return f"{r / 1e3:.0f} kB/s"
+    return f"{r / 1e6:.1f} MB/s".replace(".", ",")
+
+
+def dauer(s):
+    s = int(s)
+    h, m, s = s // 3600, s % 3600 // 60, s % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def balken(p, b, farbe=LILA):
+    n = max(0, min(b, int(p * b / 100)))
+    return farbe + "━" * n + TINTE + "━" * (b - n) + AUS
+
+
+def kopf(links, rechts, w):
+    return FETT + LILA + links + " " * max(1, w - breite(links) - breite(rechts)) + AUS + TEXT + rechts + AUS
+
+
+def linie(w):
+    return TINTE + "─" * w + AUS
+
+
+def job_zeilen(i, j, w, gewaehlt):
+    hg = FLAECHE if gewaehlt else ""
+    nr = str(i + 1) if i < 9 else " "
+    if j["beendet"]:
+        status = FETT + TEXT + "✕ beende"
+    elif j["pausiert"]:
+        status = FETT + TEXT + "‖ pausiert"
+    elif j.get("steht"):
+        status = GRAU + "steht"
+    else:
+        status = TEXT + rate_txt(j["rate"])
+    st_plain = re.sub(r"\x1b\[[0-9;]*m", "", status)
+    name = kuerzen(j["name"], 12)
+    platz = w - 2 - 13 - breite(st_plain) - 1
+    datei = kuerzen(j["datei"] or "–", platz)
+    namefarbe = FETT + LILA if gewaehlt else TEXT
+    z1 = (hg + GRAU + nr + " " + namefarbe + name + AUS + hg + " " * (13 - breite(name)) + GRAU + datei
+          + " " * max(1, w - 2 - 13 - breite(datei) - breite(st_plain)) + status + AUS)
+    # Zeile 2: Fortschritt
+    teile = []
+    if j["total"]:
+        p = min(100, j["done"] * 100 / j["total"])
+        teile.append(f"{p:.0f} %")
+        teile.append(f"{menge(j['done'])} / {menge(j['total'])}")
+        if j["rate"] and not j["pausiert"] and j["total"] > j["done"]:
+            teile.append("noch " + dauer((j["total"] - j["done"]) / j["rate"]))
+    else:
+        teile.append(menge(j["done"]) + (" geschrieben" if j["art"] != "browser" else ""))
+    if j["ext"]:
+        teile.append(j["ext"])
+    if j["art"] == "browser":
+        teile.append("nur anzeige")
+    elif not j["signal"]:
+        teile.append("geschützt")
+    rest = "  ".join(teile)
+    if j["total"]:
+        bw = max(6, min(24, w - 4 - breite(rest) - 1))
+        farbe = GRAU if j["pausiert"] else LILA
+        z2 = hg + "  " + balken(p, bw, farbe) + hg + " " + GRAU + kuerzen(rest, w - 3 - bw - 1)
+    else:
+        z2 = hg + "  " + GRAU + kuerzen(rest, w - 3)
+    pad2 = w - breite(re.sub(r"\x1b\[[0-9;]*m", "", z2))
+    return [z1, z2 + " " * max(0, pad2) + AUS]
+
+
+def bild(jobs, geraete, puffer, wahl, w, h, hinweis):
+    downs = [j for j in jobs if j["art"] != "extern"]
+    exts = [j for j in jobs if j["art"] == "extern"]
+    aktiv = sum(1 for j in jobs if not j["pausiert"] and not j.get("steht"))
+    z = [kopf("DATA", f"{aktiv} aktiv" if jobs else "ruhig", w), ""]
+    unten = []  # Geräte-Block
+    unten.append(GRAU + "GERÄTE" + AUS)
+    unten.append(linie(w))
+    if not geraete:
+        unten.append(GRAU + "kein externes Gerät" + AUS)
+    for g in geraete:
+        wo = g["mounts"][0] if g["mounts"] else "nicht eingehängt"
+        rate = f"lesen {rate_txt(g['lesen'])}  schreiben {rate_txt(g['schreiben'])}"
+        links = kuerzen(f"{g['name']}  {g['label']}", max(8, w - breite(rate) - 2))
+        aktivf = TEXT if (g["lesen"] or 0) + (g["schreiben"] or 0) > 0 else GRAU
+        unten.append(TEXT + links + " " * max(2, w - breite(links) - breite(rate)) + aktivf + rate + AUS)
+        unten.append(GRAU + "  " + kuerzen(wo, w - 2) + AUS)
+    if any(g["mounts"] for g in geraete) and puffer > 1e6:
+        unten.append(GRAU + kuerzen(f"puffer  {menge(puffer)} noch nicht geschrieben (gesamt)", w) + AUS)
+
+    frei = h - len(z) - len(unten) - 2 - 4  # Fuß + Abschnittsköpfe
+    max_jobs = max(1, frei // 2)
+    # Fenster um die Auswahl
+    erste = 0
+    if len(jobs) > max_jobs:
+        erste = min(max(0, wahl - max_jobs + 1), len(jobs) - max_jobs)
+    sichtbar = set(range(erste, erste + max_jobs))
+
+    def block(titel, liste, leer):
+        z.append(GRAU + titel + AUS)
+        z.append(linie(w))
+        if not liste:
+            z.append(GRAU + leer + AUS)
+        for j in liste:
+            i = jobs.index(j)
+            if i in sichtbar:
+                z.extend(job_zeilen(i, j, w, i == wahl))
+        versteckt = sum(1 for j in liste if jobs.index(j) not in sichtbar)
+        if versteckt:
+            z.append(GRAU + f"… {versteckt} weitere (↑↓)" + AUS)
+
+    block("DOWNLOADS", downs, "keine Downloads")
+    z.append("")
+    block("EXTERN", exts, "keine Übertragung auf/von Geräten")
+    z.append("")
+    z.extend(unten)
+    z.append("")
+    z.append(hinweis)
+    return "\x1b[H" + "\x1b[K\n".join(z) + "\x1b[K\x1b[J"
+
+
+def standard_hinweis(job):
+    if job is None:
+        return GRAU + "[q] zu" + AUS
+    if job["art"] == "browser":
+        return GRAU + "browser: pause/abbruch in brave://downloads  [q] zu" + AUS
+    if not job["signal"]:
+        return GRAU + "geschützter prozess, nur anzeige  [q] zu" + AUS
+    return GRAU + "[↑↓] wählen [p] pause [w] weiter [x] kill [q] zu" + AUS
+
+
+# ---------- Hauptschleife ----------
+def einmal():
+    m = Messung()
+    m.scan()
+    time.sleep(1)
+    jobs, geraete, puffer = m.scan()
+    w = int(os.environ.get("COLUMNS", "60"))
+    s = bild(jobs, geraete, puffer, -1, w, 60, standard_hinweis(None))
+    print(s.replace("\x1b[H", "").replace("\x1b[K", "").replace("\x1b[J", ""))
+
+
+def kurz():
+    jobs, _g, _p = Messung().scan()
+    n_dl = sum(1 for j in jobs if j["art"] != "extern")
+    n_ex = sum(1 for j in jobs if j["art"] == "extern")
+    n_p = sum(1 for j in jobs if j["pausiert"])
+    teile = ([f"{n_dl} download{'s' if n_dl != 1 else ''}"] if n_dl else []) + ([f"{n_ex} extern"] if n_ex else [])
+    print((" · ".join(teile) + (f" ({n_p} pausiert)" if n_p else "")) if teile else "nichts läuft")
+
+
+def main():
+    fd = sys.stdin.fileno()
+    alt_tty = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    neu = termios.tcgetattr(fd)
+    neu[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSADRAIN, neu)
+    out = sys.stdout
+    out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
+    m = Messung()
+    stand = {"jobs": [], "geraete": [], "puffer": 0}
+    wahl_key = None
+    meldung, meldung_bis = "", 0.0
+    kill_frage = None  # (key, bis)
+
+    def zeichnen(*_):
+        jobs = stand["jobs"]
+        wahl = next((i for i, j in enumerate(jobs) if j["key"] == wahl_key), 0 if jobs else -1)
+        job = jobs[wahl] if wahl >= 0 else None
+        if kill_frage and job and kill_frage[0] == job["key"] and time.monotonic() < kill_frage[1]:
+            hinweis = FETT + LILA + f"[x] nochmal = {job['name']} ({job['pid']}) beenden" + AUS
+        elif meldung and time.monotonic() < meldung_bis:
+            hinweis = TEXT + meldung + AUS
+        else:
+            hinweis = standard_hinweis(job)
+        try:
+            w, h = os.get_terminal_size()
+        except OSError:
+            w, h = 60, 30
+        out.write(bild(jobs, stand["geraete"], stand["puffer"], wahl, w, h, hinweis))
+        out.flush()
+
+    signal.signal(signal.SIGWINCH, zeichnen)
+    try:
+        naechster = 0.0
+        while True:
+            jetzt = time.monotonic()
+            if jetzt >= naechster:
+                stand["jobs"], stand["geraete"], stand["puffer"] = m.scan()
+                if wahl_key not in [j["key"] for j in stand["jobs"]]:
+                    wahl_key = stand["jobs"][0]["key"] if stand["jobs"] else None
+                naechster = jetzt + 1.0
+                zeichnen()
+            r, _, _ = select.select([fd], [], [], max(0.0, naechster - time.monotonic()))
+            if not r:
+                continue
+            daten = os.read(fd, 64)
+            if daten == b"\x1b":
+                r, _, _ = select.select([fd], [], [], 0.05)
+                if not r:
+                    return
+                daten += os.read(fd, 64)
+            jobs = stand["jobs"]
+            keys = [j["key"] for j in jobs]
+            wahl = keys.index(wahl_key) if wahl_key in keys else -1
+            job = jobs[wahl] if wahl >= 0 else None
+            if daten in (b"q", b"Q"):
+                return
+            if daten in (b"\x1b[A", b"\x1bOA", b"k") and jobs:
+                wahl_key = keys[(wahl - 1) % len(keys)]
+            elif daten in (b"\x1b[B", b"\x1bOB", b"j") and jobs:
+                wahl_key = keys[(wahl + 1) % len(keys)]
+            elif daten[:1].isdigit() and daten[:1] != b"0":
+                n = int(daten[:1]) - 1
+                if n < len(keys):
+                    wahl_key = keys[n]
+            elif job and daten in (b"p", b"w", b" ", b"x"):
+                if not job["signal"]:
+                    meldung, meldung_bis = standard_hinweis(job).replace(GRAU, "").replace(AUS, ""), time.monotonic() + 2
+                elif daten == b"p" or (daten == b" " and not job["pausiert"]):
+                    m.signal(job, signal.SIGSTOP)
+                    meldung, meldung_bis = f"{job['name']} pausiert", time.monotonic() + 2
+                elif daten in (b"w", b" "):
+                    m.signal(job, signal.SIGCONT)
+                    meldung, meldung_bis = f"{job['name']} läuft weiter", time.monotonic() + 2
+                elif daten == b"x":
+                    if kill_frage and kill_frage[0] == job["key"] and time.monotonic() < kill_frage[1]:
+                        m.beenden(job)
+                        kill_frage = None
+                        meldung, meldung_bis = f"{job['name']} wird beendet", time.monotonic() + 3
+                    else:
+                        kill_frage = (job["key"], time.monotonic() + 3)
+                if daten != b"x" or kill_frage is None:
+                    naechster = 0.0  # sofort neu messen (Zustand sichtbar)
+            if daten != b"x":
+                kill_frage = None
+            zeichnen()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, alt_tty)
+        out.write("\x1b[?25h"); out.flush()
+
+
+if __name__ == "__main__":
+    if "--einmal" in sys.argv:
+        einmal()
+    elif "--kurz" in sys.argv:
+        kurz()
+    else:
+        try:
+            main()
+        except KeyboardInterrupt:
+            pass

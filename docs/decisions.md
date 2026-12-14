@@ -67,6 +67,8 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 - **dsh (local-tile):** `@deepseek-ai/dsh@0.2.2-rc.5` global über mise-npm (13.12.2026). npm hat die Installations-Skripte von dsh-subprocess-local, koffi, node-pty und protobufjs nicht ausgeführt (allow-scripts) – falls dsh beim Start an nativen Modulen scheitert, dort ansetzen. Profil `~/.dsh/profiles/web/cordis.patch.yml` (lokale Modelle über Router :8090) fehlt noch, vermutlich im verschlüsselten old-backup.
 
+- **DATA-Kachel (14.12.2026):** `saos-data-tile` (Python, nur Standardbibliothek) als 5. Eintrag in der Auswahl von Meta+# (auch `saos-tile data`). Zeigt jede Sekunde laufende Downloads (curl, wget, aria2c, yt-dlp, git clone/fetch/pull, pip/npm install, rclone, podman pull, `llama download` …), Brave-Downloads (`*.crdownload`, nur Anzeige) und Übertragungen auf/von externen Geräten (jeder eigene Prozess mit offener Datei auf USB/removable/SD/`/run/media`/gvfs oder dem Gerät selbst) mit Rate, Menge und – bei Kopien über die Lese-Position der Quelldatei – %/Restzeit; dazu Lese-/Schreibrate je externem Gerät (`/proc/diskstats`) und Dirty+Writeback. Pause/Weiter/Kill per SIGSTOP/SIGCONT/SIGTERM(+SIGKILL nach 3 s) auf den ganzen Prozessbaum, nur eigener User; Browser und Sitzungsprozesse sind geschützt. Kein root, keine neuen Pakete. Gesamtgröße bei Downloads ist ohne Mitlesen der Tool-Ausgabe nicht ermittelbar → nur Menge + Rate. SYSTEM-Auswahl dafür 420×330 statt 420×270.
+
 ## Fremdquellen
 
 | Quelle | Wofür | Warum |
