@@ -1,0 +1,22 @@
+; Spickzettel Brave
+# Tabs
+Strg+T | neuer Tab
+Strg+W | Tab schließen
+Strg+Shift+T | geschlossenen Tab zurück
+Strg+Tab / Strg+Shift+Tab | nächster / vorheriger Tab
+Strg+1…8 / Strg+9 | Tab Nummer / letzter Tab
+Strg+N / Strg+Shift+N | neues Fenster / privat
+# Navigation
+Alt+← / Alt+→ | zurück / vor
+Strg+L | Adressleiste
+F5 / Strg+Shift+R | neu laden / ohne Cache
+Strg+F | auf Seite suchen
+# Web-Dev
+F12 / Strg+Shift+I | Entwicklertools
+Strg+Shift+J | Konsole
+Strg+Shift+C | Element untersuchen
+Strg+Shift+M | Handy-Ansicht (in DevTools)
+Strg+U | Quelltext
+# Ansicht
+Strg++ / Strg+- / Strg+0 | Zoom größer / kleiner / zurück
+F11 | Vollbild

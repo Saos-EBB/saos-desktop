@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# saos-tile <sammel|net|bat|vol|bt|sk3|ports|kbd|sys|docker|blackops> – Leiste (Quickshell), Tasten, Ring.
+# saos-tile <sammel|net|bat|vol|bt|sk3|ports|kbd|keys|sys|docker|blackops> – Leiste (Quickshell), Tasten, Ring.
 # Kachel offen → schließen. Sonst andere Kachel schließen und diese öffnen.
 # Die Kacheln sind kitty-Fenster (Klasse saos-tile); Lage/Größe: Fensterregel in hyprland.lua.
 set -u
@@ -12,6 +12,7 @@ case "${1:-}" in
   sk3) titel=SK3; prog=saos-sk3-tile ;;
   ports) titel=PORTS; prog=saos-ports-tile ;;
   kbd) titel=KBD; prog=saos-kb-tile ;;
+  keys) titel=KEYS; prog=saos-keys-tile ;;   # Spickzettel (Meta+´)
   sys)  # gekachelt statt schwebend: eigene Klasse, schaltet nur sich selbst
     pid=$(hyprctl clients -j | jq -r '.[] | select(.class == "saos-sys") | .pid' | head -1)
     [ -n "$pid" ] && { kill "$pid"; exit 0; }
@@ -19,7 +20,7 @@ case "${1:-}" in
       "$HOME/.local/bin/saos-sys-tile" >/dev/null 2>&1 ;;
   docker) exec "$HOME/.local/bin/saos-docker" ;;  # eigenes Float-Fenster, keine Leisten-Kachel
   blackops) exec "$HOME/.local/bin/saos-blackops" ;;  # Spiel, eigenes Fenster (Ring)
-  *) echo "Nutzung: saos-tile <sammel|net|bat|vol|bt|sk3|ports|kbd|sys|docker|blackops>" >&2; exit 1 ;;
+  *) echo "Nutzung: saos-tile <sammel|net|bat|vol|bt|sk3|ports|kbd|keys|sys|docker|blackops>" >&2; exit 1 ;;
 esac
 
 offen=$(hyprctl clients -j | jq -r '.[] | select(.class == "saos-tile") | "\(.title) \(.pid)"')

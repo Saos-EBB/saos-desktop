@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Spickzettel-Kachel (Meta+´): Auswahl des Programms wie die Sammelkachel (Meta+#),
+# darunter der Zettel im selben Fenster. Inhalt: ~/.config/saos-keys/<N>-<name>.txt
+# (Format: "; Kommentar", "# Abschnitt", "Taste | Was"; Reihenfolge = Dateiname).
+# Auswahl: ↑↓/jk, 1-9/Enter/Klick öffnet, q/Esc zu.
+# Zettel: ↑↓/jk/Rad scrollen, Bild↑↓, Pos1/Ende, / filtern, q/Esc/←/Rücktaste zurück.
+set -u
+. "$HOME/.local/bin/saos-tile-lib"
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]*) ;; *) export LC_ALL=C.UTF-8 ;; esac
+
+ORDNER="$HOME/.config/saos-keys"
+DATEIEN=(); NAMEN=()
+for f in "$ORDNER"/*.txt; do
+  [ -e "$f" ] || continue
+  n=$(basename "$f" .txt); n=${n#*-}
+  DATEIEN+=("$f"); NAMEN+=("${n^^}")
+done
+[ ${#NAMEN[@]} -gt 0 ] || { echo "Keine Zettel in $ORDNER"; read -rsn1; exit 1; }
+wahl=0
+
+info() { grep -c '|' "${DATEIEN[$1]}"; }   # Anzahl Shortcuts
+
+FLAECHE=$'\e[48;2;20;20;24m'
+OBEN=2
+oben_ab=0
+
+# Fenstergröße wie in saos-sammel-tile: rechts oben unter der Leiste
+fenster() { hyprctl clients -j | jq -r --argjson p "${KITTY_PID:-0}" '.[] | select(.pid == $p) | .address' | head -1; }
+groesse() {
+  local a mw; a=$(fenster); [ -n "$a" ] || return 0
+  mw=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | (.width / .scale | floor)')
+  hyprctl dispatch "hl.dsp.window.resize({ x = $1, y = $2, relative = false, window = \"address:$a\" })" >/dev/null
+  hyprctl dispatch "hl.dsp.window.move({ x = $(( mw - $1 )), y = 28, relative = false, window = \"address:$a\" })" >/dev/null
+}
+AUSWAHL=(420 320)
+zettel_groesse() {   # so hoch wie nötig, höchstens Bildschirm minus Leiste
+  local mh z; mh=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | (.height / .scale | floor)')
+  z=$(( $(grep -c -v -e '^;' -e '^[[:space:]]*$' "$1") + 6 ))
+  h=$(( z * 20 + 40 )); (( h > mh - 60 )) && h=$(( mh - 60 ))
+  echo "620 $h"
+}
+
+sichtbar() { local n=$(( ($(tput lines) - OBEN - 2) / 2 )); (( n < 1 )) && n=1; echo "$n"; }
+
+zeile_eintrag() {
+  local i=$1 w=$2 name st rest hg=""
+  name="$((i + 1))  ${NAMEN[$i]}"
+  st="$(info "$i") Shortcuts"
+  rest=$(( w - 2 - ${#name} - ${#st} ))
+  if [ "$i" -eq "$wahl" ]; then hg=$FLAECHE; name="$FETT$LILA$name"; else name="$TEXT$name"; fi
+  printf '%s│%s %s%s%*s%s%s %s│%s\n' "$TINTE" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS$TINTE" "$AUS"
+}
+
+anzeigen() {
+  local i n w strich ende
+  w=$(( $(tput cols) - 2 )); n=$(sichtbar)
+  (( wahl < oben_ab )) && oben_ab=$wahl
+  (( wahl >= oben_ab + n )) && oben_ab=$(( wahl - n + 1 ))
+  ende=$(( oben_ab + n )); (( ende > ${#NAMEN[@]} )) && ende=${#NAMEN[@]}
+  strich=$(printf '─%.0s' $(seq 1 "$w"))
+  {
+    BREITE=$(( w + 2 )) kopf "KEYS" "$(( wahl + 1 ))/${#NAMEN[@]}"
+    printf '%s┌%s┐%s\n' "$TINTE" "$( (( oben_ab > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")" "$AUS"
+    for (( i = oben_ab; i < ende; i++ )); do
+      zeile_eintrag "$i" "$w"
+      if (( i < ende - 1 )); then printf '%s├%s┤%s\n' "$TINTE" "$strich" "$AUS"
+      else printf '%s└%s┘%s\n' "$TINTE" "$( (( ende < ${#NAMEN[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")" "$AUS"; fi
+    done
+    printf '%s%s%s' "$GRAU" "[1-${#NAMEN[@]}/enter] öffnen [↑↓] wählen [q] zu" "$AUS"
+  } | zeichnen
+}
+
+# ---------- Zettel ----------
+Z=()         # fertige Zeilen (mit Farben)
+filter=""
+pos=0
+
+# zettel_bauen <datei> <breite>: Z füllen; Abschnitte ohne Treffer fallen beim Filtern weg
+zettel_bauen() {
+  local datei=$1 w=$2 kw=0 zeile k t abschnitt="" sek="" f=${filter,,} lk
+  Z=()
+  while IFS= read -r zeile; do
+    [[ $zeile == *"|"* && $zeile != ';'* ]] || continue
+    k=${zeile%%|*}; k=${k%"${k##*[![:space:]]}"}
+    (( ${#k} > kw )) && kw=${#k}
+  done < "$datei"
+  (( kw > w / 2 )) && kw=$(( w / 2 ))
+  while IFS= read -r zeile || [ -n "$zeile" ]; do
+    case "$zeile" in
+      ';'*|'') continue ;;
+      '#'*) abschnitt=${zeile#\#}; abschnitt=${abschnitt# }; sek=$abschnitt; continue ;;
+    esac
+    [[ $zeile == *"|"* ]] || continue
+    k=${zeile%%|*}; k=${k%"${k##*[![:space:]]}"}
+    t=${zeile#*|}; t=${t# }
+    if [ -n "$f" ]; then lk="${k,,} ${t,,} ${sek,,}"; [[ $lk == *"$f"* ]] || continue; fi
+    if [ -n "$abschnitt" ]; then
+      (( ${#Z[@]} > 0 )) && Z+=("")
+      Z+=("$FETT$LILA${abschnitt^^}$AUS")
+      abschnitt=""
+    fi
+    (( ${#k} > kw )) && k="${k:0:$(( kw - 1 ))}…"
+    (( ${#t} > w - kw - 3 )) && t="${t:0:$(( w - kw - 4 ))}…"
+    Z+=("$(printf '%s %s%*s  %s%s%s' "$TEXT" "$k" $(( kw - ${#k} )) "" "$GRAU" "$t" "$AUS")")
+  done < "$datei"
+  (( ${#Z[@]} == 0 )) && Z=("${GRAU}kein Treffer für „$filter“$AUS")
+}
+
+zettel_zeigen() {   # zettel_zeigen <index>
+  local w h n ende i strich rechts
+  w=$(( $(tput cols) )); h=$(tput lines); n=$(( h - 4 ))
+  zettel_bauen "${DATEIEN[$1]}" "$w"
+  (( pos > ${#Z[@]} - n )) && pos=$(( ${#Z[@]} - n ))
+  (( pos < 0 )) && pos=0
+  ende=$(( pos + n )); (( ende > ${#Z[@]} )) && ende=${#Z[@]}
+  strich=$(printf '─%.0s' $(seq 1 "$w"))
+  rechts=$(grep -c '|' "${DATEIEN[$1]}"); [ -n "$filter" ] && rechts="/$filter"
+  {
+    BREITE=$w kopf "KEYS · ${NAMEN[$1]}" "$rechts"
+    printf '%s%s%s\n' "$TINTE" "$( (( pos > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")" "$AUS"
+    for (( i = pos; i < ende; i++ )); do printf '%s\e[K\n' "${Z[$i]}"; done
+    for (( i = ende - pos; i < n; i++ )); do printf '\e[K\n'; done
+    printf '%s%s%s\n' "$TINTE" "$( (( ende < ${#Z[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")" "$AUS"
+    printf '%s%s%s' "$GRAU" "[↑↓/rad] scrollen [/] filtern [q/←] zurück" "$AUS"
+  } | zeichnen
+}
+
+filter_eingeben() {
+  local h; h=$(tput lines)
+  printf '\e[%d;1H\e[2K%s/%s' "$h" "$LILA" "$AUS"
+  printf '\e[?25h'; stty echo 2>/dev/null
+  IFS= read -r -e filter || filter=""
+  stty -echo 2>/dev/null; printf '\e[?25l'
+  pos=0
+}
+
+warte_groesse() { local i; for i in $(seq 1 20); do [ "$(stty size 2>/dev/null)" != "$1" ] && return; sleep 0.05; done; }
+leeren() { local x; while IFS= read -rsn1 -t 0.05 x; do :; done; }
+
+zettel() {   # zettel <index>: eigene Schleife, kehrt bei q/Esc/← zurück
+  local i=$1 alt taste seq maus knopfnr x y
+  filter=""; pos=0
+  alt=$(stty size 2>/dev/null)
+  trap '' WINCH                     # während des Umbaus nicht die Auswahl neu zeichnen
+  printf '\e[H\e[J'
+  groesse $(zettel_groesse "${DATEIEN[$i]}")
+  warte_groesse "$alt"
+  printf '\e[H\e[J'
+  trap "zettel_zeigen $i" WINCH
+  while true; do
+    zettel_zeigen "$i"
+    IFS= read -rsn1 taste || continue
+    if [ "$taste" = $'\e' ]; then
+      IFS= read -rsn2 -t 0.05 seq || {   # Esc allein: Filter weg, sonst zurück
+        [ -n "$filter" ] && { filter=""; pos=0; continue; }; break; }
+      case "$seq" in
+        '[A') pos=$(( pos - 1 )) ;;
+        '[B') pos=$(( pos + 1 )) ;;
+        '[D') break ;;
+        '[H') pos=0 ;;
+        '[F') pos=99999 ;;
+        '[5') read -rsn1 -t 0.05 _; pos=$(( pos - $(tput lines) + 5 )) ;;
+        '[6') read -rsn1 -t 0.05 _; pos=$(( pos + $(tput lines) - 5 )) ;;
+        '[<') IFS= read -rsd 'M' -t 0.1 maus || { IFS= read -rsd 'm' -t 0.1 _ ; continue; }
+              IFS=';' read -r knopfnr x y <<< "$maus"
+              [ "$knopfnr" = 64 ] && pos=$(( pos - 3 ))
+              [ "$knopfnr" = 65 ] && pos=$(( pos + 3 )) ;;
+      esac
+      continue
+    fi
+    case "$taste" in
+      q|$'\x7f') break ;;
+      k) pos=$(( pos - 1 )) ;;
+      j|' ') pos=$(( pos + 1 )) ;;
+      g) pos=0 ;;
+      G) pos=99999 ;;
+      /) maus_aus; filter_eingeben; maus_an ;;
+    esac
+  done
+  trap '' WINCH
+  alt=$(stty size 2>/dev/null)
+  printf '\e[H\e[J'
+  groesse "${AUSWAHL[@]}"
+  warte_groesse "$alt"
+  printf '\e[H\e[J'
+  trap anzeigen WINCH
+  leeren
+}
+
+maus_an()  { printf '\e[?1000h\e[?1006h'; }
+maus_aus() { printf '\e[?1000l\e[?1006l'; }
+
+kachel_start; maus_an
+trap anzeigen WINCH
+trap 'maus_aus; printf "\e[?25h"; stty echo 2>/dev/null' EXIT
+while true; do
+  anzeigen
+  IFS= read -rsn1 -t 3 taste || continue
+  if [ "$taste" = $'\e' ]; then
+    IFS= read -rsn2 -t 0.05 seq || { exit 0; }
+    case "$seq" in
+      '[A') wahl=$(( (wahl + ${#NAMEN[@]} - 1) % ${#NAMEN[@]} )) ;;
+      '[B') wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
+      '[C') zettel "$wahl" ;;
+      '[<') IFS= read -rsd 'M' -t 0.1 maus || { IFS= read -rsd 'm' -t 0.1 _ ; continue; }
+            IFS=';' read -r knopfnr x y <<< "$maus"
+            if [ "$knopfnr" = 64 ]; then wahl=$(( wahl > 0 ? wahl - 1 : 0 ))
+            elif [ "$knopfnr" = 65 ]; then wahl=$(( wahl < ${#NAMEN[@]} - 1 ? wahl + 1 : wahl ))
+            elif [ "$knopfnr" = 0 ]; then
+              i=$(( oben_ab + (y - 1 - OBEN) / 2 ))
+              (( y - 1 >= OBEN && i >= oben_ab && i < ${#NAMEN[@]} )) && { wahl=$i; zettel "$wahl"; }
+            fi ;;
+    esac
+    continue
+  fi
+  case "$taste" in
+    q) exit 0 ;;
+    j) wahl=$(( (wahl + 1) % ${#NAMEN[@]} )) ;;
+    k) wahl=$(( (wahl + ${#NAMEN[@]} - 1) % ${#NAMEN[@]} )) ;;
+    [1-9]) (( taste <= ${#NAMEN[@]} )) && { wahl=$(( taste - 1 )); zettel "$wahl"; } ;;
+    '') zettel "$wahl" ;;
+  esac
+done

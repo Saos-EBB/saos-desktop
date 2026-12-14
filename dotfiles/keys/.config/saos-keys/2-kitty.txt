@@ -1,0 +1,27 @@
+; Spickzettel kitty (Standardbelegung, eigene gibt es noch keine)
+# Text
+Strg+Shift+C | kopieren
+Strg+Shift+V | einfügen
+Strg+C | Programm abbrechen
+Strg+Z | Programm pausieren (fg holt zurück)
+# Tabs
+Strg+Shift+T | neuer Tab
+Strg+Shift+Q | Tab schließen
+Strg+Shift+→ / ← | nächster / vorheriger Tab
+Strg+Shift+Alt+T | Tab umbenennen
+# Fenster in kitty
+Strg+Shift+Enter | neues Fenster (geteilt)
+Strg+Shift+W | Fenster schließen
+Strg+Shift+] / [ | nächstes / vorheriges Fenster
+Strg+Shift+L | Layout wechseln
+# Scrollen
+Strg+Shift+↑ / ↓ | eine Zeile
+Strg+Shift+Bild↑ / Bild↓ | eine Seite
+Strg+Shift+Pos1 / Ende | ganz oben / unten
+Strg+Shift+H | Verlauf im Pager (dort / sucht)
+# Sonstiges
+Strg+Shift+= / - | Schrift größer / kleiner
+Strg+Shift+Rücktaste | Schriftgröße zurück
+Strg+Shift+E | Links anklicken per Tastatur
+Strg+Shift+F11 | Vollbild
+Strg+Shift+F5 | Config neu laden

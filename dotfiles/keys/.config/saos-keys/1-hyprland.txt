@@ -1,0 +1,50 @@
+; Spickzettel Hyprland. — Format: "; Kommentar", "# Abschnitt", "Taste | Was". Reihenfolge = Dateiname.
+# Apps
+Meta+Enter | kitty (hinspringen / durchschalten)
+Meta+B | Brave
+Meta+Z | Emacs
+Meta+N | Midnight Commander
+Meta+Shift+Taste | gleiche App, neues Fenster
+Meta+Y / Meta+Shift+Y | YouTube / YT lokal
+Meta+F1 | YT-Timestamp
+# Fenster
+Meta+F4 | Fenster schließen
+Meta+←↑↓→ / H J K L | Fokus wechseln
+Meta+Shift+Richtung | Fenster verschieben
+Meta+Strg+Richtung | Größe ändern
+Meta+Strg+Enter | ins große Feld holen
+Meta+. | nächstes Fenster
+Meta+F | schwebend an/aus
+Meta+Strg+F | Vollbild
+Meta+Shift+F | alle Fenster der Fläche schwebend / zurück
+Meta+U / Meta+D | mehr / weniger im großen Bereich
+Meta+R | Layout drehen
+Meta+T / Meta+M | Tile / Monocle
+Meta+Maus links / rechts | ziehen / Größe
+# Arbeitsflächen
+Meta+1…5 | zur Arbeitsfläche
+Meta+Shift+1…5 | Fenster dorthin
+Meta+E | leere Fläche / zurück
+# Kacheln
+Meta+# | System-Auswahl NET BT VOL BAT
+Meta+´ | dieser Spickzettel
+Meta+Ä / Ö / Ü | NET / BT / BAT
+Meta+^ | offene Ports
+Meta+S | Systemmonitor
+Meta+X / Meta+C | Security- / Tech-Logs
+Meta+ß | Todos
+Meta+Shift+T | Timer
+Meta+O | Oskalizer
+Meta+Shift+Leertaste | Ring über alle Kacheln
+Meta+W / Meta+Shift+W | Hintergrund-Animation / aus
+# Bildschirm
+Druck / Shift+Druck | Screenshot Bereich / ganz
+Strg+Druck | Bereich in Zwischenablage
+Meta+Druck / Meta+Shift+R | Bereich aufnehmen an/aus
+Meta+Shift+Druck / Meta+Alt+R | Bildschirm aufnehmen an/aus
+Meta+F9 / F10 / F11 | Bildmodus Lesen / Video / Gaming
+Meta+F12 | Tag → Grau → Nacht
+Meta+Entf | Bildschirm aus/an (sperrt Eingabe)
+# System
+Meta+Esc | sperren
+Meta+Shift+Esc | Hyprland beenden

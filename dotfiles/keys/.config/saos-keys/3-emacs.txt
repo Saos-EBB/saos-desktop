@@ -1,0 +1,36 @@
+; Spickzettel Emacs (aktuelle Config; Umbau auf Strg+C/V/Z ist in Planung)
+# Dateien
+Strg+X Strg+F | Datei öffnen (neuer Name = neue Datei)
+Strg+X Strg+S | speichern
+Strg+X K Enter | Datei schließen
+Strg+1 | Datei im Projekt öffnen
+Strg+2 | zwischen offenen Dateien wechseln
+Strg+X Strg+C | Emacs beenden
+# Dateimanager
+Strg+3 | Dateimanager im Ordner der Datei
+Enter | öffnen
+^ | Ordner hoch
++ | neuer Ordner
+C | kopieren
+R | umbenennen / verschieben
+D dann X | löschen (markieren, ausführen)
+Q | Dateimanager schließen
+# Bearbeiten
+Strg+Leertaste | Markieren starten
+Alt+W | kopieren
+Strg+W | ausschneiden
+Strg+Y | einfügen
+Strg+/ | rückgängig
+Strg+S | in Datei suchen (nochmal = weiter)
+Alt+% | ersetzen (y / n / ! alle)
+Strg+G | abbrechen (immer)
+# Code / Web
+Strg+! | im Projekt suchen
+Strg+4 / Strg+$ | zur Definition / zurück
+Strg+5 | Quick-Fix
+Strg+' | KI-Autocomplete an/aus (Tab übernimmt)
+# Lokaler Server
+Strg+6 / Strg+^ | Dev-Server starten / stoppen
+Strg+7 | localhost:3000 im Browser
+Strg+8 | Befehl im Projekt (build, test)
+Strg+X O / Strg+X 1 | anderes Fenster / nur dieses

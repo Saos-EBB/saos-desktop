@@ -3,7 +3,7 @@
 # Dotfiles per stow verlinken, Graffiti-Schriften holen, Config prüfen. Idempotent.
 source "$(dirname "$0")/../lib/user.sh"
 
-verlinke hypr bin kitty cava quickshell systemd
+verlinke hypr bin kitty cava quickshell systemd keys
 
 # Graffiti-Schriften (Personal Use Only → nie in dieses Repo): nur fonts/ aus SAOS.ME holen
 SAOS="$HOME/dev/SAOS.ME"

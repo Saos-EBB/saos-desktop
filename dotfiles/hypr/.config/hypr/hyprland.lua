@@ -317,6 +317,8 @@ hl.bind(mod .. " + odiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/b
 hl.bind(mod .. " + udiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile bat")) -- Meta+Ü
 hl.bind(mod .. " + adiaeresis",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile net")) -- Meta+Ä
 hl.bind(mod .. " + numbersign",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sammel"))  -- Meta+#: Auswahl NET/BT/VOL/BAT, darunter die echten Kacheln
+hl.bind(mod .. " + dead_acute",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile keys"))  -- Meta+´: Spickzettel (Auswahl pro Programm)
+hl.bind(mod .. " + SHIFT + dead_grave", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile keys"))  -- Meta+` (Shift+´) dasselbe
 hl.bind(mod .. " + dead_circumflex", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile ports")) -- Meta+^: offene Ports
 hl.bind(mod .. " + S",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sys"))   -- Meta+S: Systemmonitor
 hl.bind(mod .. " + X",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs sec"))   -- Meta+X: Security-Punkte (update.logs)
@@ -490,6 +492,12 @@ hl.window_rule({
     name  = "saos-tile-system",
     match = { class = "^saos-tile$", title = "^SYSTEM$" },
     size  = { 420, 270 },
+})
+-- Spickzettel KEYS (Meta+´): Auswahl kompakt, saos-keys-tile vergrößert für den Zettel selbst
+hl.window_rule({
+    name  = "saos-tile-keys",
+    match = { class = "^saos-tile$", title = "^KEYS$" },
+    size  = { 420, 320 },
 })
 hl.window_rule({
     name  = "saos-tile-sk3",
