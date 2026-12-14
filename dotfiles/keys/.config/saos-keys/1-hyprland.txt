@@ -32,6 +32,7 @@ Meta+´ | dieser Spickzettel
 Meta+Ä / Ö / Ü | NET / BT / BAT
 Meta+^ | offene Ports
 Meta+S | Systemmonitor
+Meta+V | LLM-Sandbox live: p Pause, w Weiter, x x Stopp, l Antwort
 Meta+X / Meta+C | Security- / Tech-Logs
 Meta+ß | Todos
 Meta+Shift+T | Timer

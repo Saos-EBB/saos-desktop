@@ -1,0 +1,1004 @@
+#!/usr/bin/env python3
+# SANDBOX-Kachel (Meta+V oder `saos-tile sandbox`): was in der LLM-Sandbox (~/sandbox, Podman-Container
+# llm-sandbox: llama-server + Agent pi, kein Netz) gerade passiert. Jede Sekunde neu, alles nur lesend.
+#
+# Woher die Zahlen kommen:
+#   Container   `podman ps -a --filter name=^llm-sandbox$ --format json` (jede Sekunde, eigener Thread),
+#               `podman inspect` einmal je Container-Start: Env MODEL/CTX, GPU = /dev/dri/renderD128 durchgereicht.
+#               CPU/RAM aus der cgroup des Containers (cpu.stat/memory.current, billig); geht das nicht:
+#               `podman stats --no-stream` alle 3 s.
+#   System      MemAvailable (/proc/meminfo), iGPU-Speicher GTT (/sys/class/drm/card1/device/mem_info_gtt_*).
+#               Warnfarbe bei GTT frei < 4 GB oder RAM frei < 3 GB (der Wächter killt bei < 3 / < 2 GB).
+#   Wächter     `pgrep -f ~/sandbox/waechter.sh`, letzte Zeile aus ~/sandbox/run/waechter.log.
+#   Modell      Ende von ~/sandbox/home/llama-server.log (print_timing-Zeilen): liest ein / schreibt / wartet.
+#   Aufgabe     ~/sandbox/home/aktivitaet/aktuell.json (vom Skript `aufgabe` im Container).
+#   Agent       ~/sandbox/home/aktivitaet/<id>.jsonl (pi --mode json), inkrementell gelesen.
+#
+# Tasten: p Container pausieren, w weiter, x zweimal (3 s) = Container stoppen (podman kill),
+#         l letzte Antwort groß (↑↓/Bild↑↓ scrollen, Esc/l zurück), q/Esc zu.
+#         Befehle gehen nur an den Container llm-sandbox.
+# Test: `saos-sandbox-tile --einmal` druckt einen Stand.
+#   SAOS_SANDBOX_DIR=/pfad       statt ~/sandbox (Testdaten)
+#   SAOS_SANDBOX_CONTAINER=name  anderer Container (nur zum Testen mit einem Wegwerf-Container)
+#   SAOS_SANDBOX_GPU=/sys/...    statt /sys/class/drm/card1/device
+import datetime
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import termios
+import threading
+import time
+import tty
+import unicodedata
+
+SB = os.path.expanduser(os.environ.get("SAOS_SANDBOX_DIR", "~/sandbox")).rstrip("/")
+NAME = os.environ.get("SAOS_SANDBOX_CONTAINER", "llm-sandbox")
+GPU_DIR = os.environ.get("SAOS_SANDBOX_GPU", "/sys/class/drm/card1/device")
+AKT = SB + "/home/aktivitaet"
+LLAMA_LOG = SB + "/home/llama-server.log"
+WAECHTER = SB + "/waechter.sh"
+WAECHTER_LOG = SB + "/run/waechter.log"
+NCPU = os.cpu_count() or 1
+GB = 1024 ** 3
+
+# Farben = SAOS-Tokens (wie saos-tile-lib); grün/orange/rot nur mit Bedeutung (Status, Warnung)
+LILA = "\x1b[38;2;77;141;255m"
+TEXT = "\x1b[38;2;230;230;234m"
+GRAU = "\x1b[38;2;138;138;148m"
+TINTE = "\x1b[38;2;42;42;48m"
+GRUEN = "\x1b[38;2;79;209;139m"
+ORANGE = "\x1b[38;2;255;177;77m"
+ROT = "\x1b[38;2;255;93;93m"
+FETT = "\x1b[1m"
+AUS = "\x1b[0m"
+ESC_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+# ---------- Hilfen ----------
+def lesen(pfad, default=""):
+    try:
+        with open(pfad, "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return default
+
+
+def ende_lesen(pfad, n):
+    """Letzte n Bytes einer (evtl. großen) Datei, ab der ersten vollständigen Zeile."""
+    try:
+        with open(pfad, "rb") as f:
+            f.seek(0, 2)
+            g = f.tell()
+            f.seek(max(0, g - n))
+            d = f.read(n)
+    except OSError:
+        return ""
+    if g > n:
+        d = d.split(b"\n", 1)[1] if b"\n" in d else b""
+    return d.decode("utf-8", "replace")
+
+
+def breite(s):
+    s = ESC_RE.sub("", s)
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 0
+               if unicodedata.combining(c) or c == "️" else 1 for c in s)
+
+
+def kuerzen(s, w):
+    if w <= 0:
+        return ""
+    if breite(s) <= w:
+        return s
+    out = ""
+    for c in s:
+        if breite(out + c) > w - 1:
+            break
+        out += c
+    return out + "…"
+
+
+def einzeilig(s):
+    return " ".join(str(s).split())
+
+
+def links_rechts(links, rechts, w):
+    """links (gekürzt) + rechts bündig; beide dürfen Farbcodes enthalten (links nur am Anfang)."""
+    lw = w - breite(rechts) - 1
+    if breite(links) > lw:
+        m = re.match(r"((?:\x1b\[[0-9;]*m)*)(.*)", links, re.S)
+        links = m.group(1) + kuerzen(ESC_RE.sub("", m.group(2)), lw)
+    return links + " " * max(1, w - breite(links) - breite(rechts)) + rechts
+
+
+def umbrechen(text, w):
+    """Text auf Breite w umbrechen (Wortgrenzen, sonst hart), Absätze bleiben."""
+    out = []
+    for absatz in text.split("\n"):
+        zeile = ""
+        for wort in absatz.split(" "):
+            while breite(wort) > w:
+                platz = w - breite(zeile) - (1 if zeile else 0)
+                if platz < 8:
+                    out.append(zeile); zeile = ""; continue
+                stueck = ""
+                for c in wort:
+                    if breite(stueck + c) > platz:
+                        break
+                    stueck += c
+                zeile = (zeile + " " if zeile else "") + stueck
+                out.append(zeile); zeile = ""
+                wort = wort[len(stueck):]
+            if not zeile:
+                zeile = wort
+            elif breite(zeile) + 1 + breite(wort) <= w:
+                zeile += " " + wort
+            else:
+                out.append(zeile); zeile = wort
+        out.append(zeile)
+    return out
+
+
+def dauer(s):
+    s = int(max(0, s))
+    h, m, s = s // 3600, s % 3600 // 60, s % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def ms_txt(ms):
+    if ms is None:
+        return ""
+    if ms < 1000:
+        return f"{ms:.0f} ms"
+    if ms < 60000:
+        return f"{ms / 1000:.1f} s".replace(".", ",")
+    return dauer(ms / 1000)
+
+
+def gb(b, nk=1):
+    return f"{b / GB:.{nk}f}".replace(".", ",")
+
+
+def zahl(x, nk=1):
+    return f"{x:.{nk}f}".replace(".", ",")
+
+
+def balken(p, b, farbe=LILA):
+    n = max(0, min(b, round(p * b / 100)))
+    return farbe + "━" * n + TINTE + "━" * (b - n) + AUS
+
+
+def kopf(links, rechts, w):
+    return FETT + LILA + links + AUS + " " * max(1, w - breite(links) - breite(rechts)) + rechts + AUS
+
+
+def abschnitt(titel, w, rechts=""):
+    r = (" " + rechts) if rechts else ""
+    return GRAU + titel + " " + TINTE + "─" * max(1, w - breite(titel) - 1 - breite(r)) + AUS + GRAU + r + AUS
+
+
+SPARK = "▁▂▃▄▅▆▇█"
+
+
+def sparkline(werte, n):
+    werte = werte[-n:]
+    if not werte:
+        return ""
+    hoch, tief = max(werte), min(werte)
+    tief = max(0.0, tief - max(0.5, (hoch - tief) * 0.3))  # Schwankung sichtbar, aber nicht übertrieben
+    return "".join(SPARK[min(7, max(0, int((v - tief) / ((hoch - tief) or 1) * 7.999)))] for v in werte)
+
+
+# ---------- Container (eigener Thread: podman darf hängen oder fehlen) ----------
+class Container(threading.Thread):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.stand = {"da": False, "ok": None}
+        self.stats = None          # Fallback aus podman stats
+        self.wache = False
+        self.weck = threading.Event()
+        self._id = None
+        self._info = {}
+        self._stats_t = 0.0
+
+    @staticmethod
+    def podman(*args, timeout=6):
+        r = subprocess.run(["podman", *args], capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout
+
+    def ps(self):
+        try:
+            rc, out = self.podman("ps", "-a", "--filter", f"name=^{NAME}$", "--format", "json")
+            liste = json.loads(out or "[]") if rc == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            liste = None
+        if liste is None:
+            return {"da": False, "ok": False}
+        if not liste:
+            self._id = None
+            return {"da": False, "ok": True}
+        c = liste[0]
+        if c.get("Id") != self._id:
+            self._id = c.get("Id")
+            self._info = self.inspect()
+        st = {"da": True, "ok": True, "state": (c.get("State") or "?").lower(),
+              "start": c.get("StartedAt") or 0, "id": c.get("Id")}
+        st.update(self._info)
+        return st
+
+    def inspect(self):
+        try:
+            rc, out = self.podman("inspect", NAME)
+            d = json.loads(out)[0] if rc == 0 else {}
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            d = {}
+        env = {}
+        for e in (d.get("Config") or {}).get("Env") or []:
+            k, _, v = e.partition("=")
+            env[k] = v
+        geraete = [g.get("PathOnHost", "") for g in (d.get("HostConfig") or {}).get("Devices") or []]
+        modell = os.path.basename(env.get("MODEL", "")) or "?"
+        return {"modell": re.sub(r"\.gguf$", "", modell), "ctx": env.get("CTX", "?"),
+                "gpu": "/dev/dri/renderD128" in geraete or env.get("GPU") == "1",
+                "cgroup": (d.get("State") or {}).get("CgroupPath") or ""}
+
+    def stats_holen(self):
+        try:
+            rc, out = self.podman("stats", "--no-stream", "--format", "json", NAME)
+            s = json.loads(out)[0] if rc == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            s = None
+        if not s:
+            return None
+
+        def bytes_(t):
+            m = re.match(r"\s*([\d.]+)\s*([kKMGT]?i?B)", t or "")
+            if not m:
+                return None
+            f = {"B": 1, "kB": 1e3, "KB": 1e3, "KiB": 1024, "MB": 1e6, "MiB": 1024 ** 2, "GB": 1e9,
+                 "GiB": GB, "TB": 1e12, "TiB": 1024 ** 4}.get(m.group(2), 1)
+            return float(m.group(1)) * f
+        mem = (s.get("mem_usage") or "").split("/")
+        cpu = re.match(r"([\d.]+)", str(s.get("cpu_percent", "")))
+        return {"kerne": float(cpu.group(1)) / 100 if cpu else None,
+                "mem": bytes_(mem[0]) if mem else None, "limit": bytes_(mem[1]) if len(mem) > 1 else None}
+
+    def run(self):
+        while True:
+            st = self.ps()
+            try:
+                self.wache = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", WAECHTER],
+                                            capture_output=True, timeout=3).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                self.wache = False
+            self.stand = st
+            if st.get("da") and st.get("state") == "running" and not cgroup_da(st) \
+                    and time.monotonic() - self._stats_t > 3:
+                self._stats_t = time.monotonic()
+                self.stats = self.stats_holen()
+            elif not st.get("da"):
+                self.stats = None
+            self.weck.wait(1.0)
+            self.weck.clear()
+
+
+def cgroup_da(st):
+    cg = st.get("cgroup")
+    return bool(cg) and os.path.exists(f"/sys/fs/cgroup{cg}/cpu.stat")
+
+
+class Ressourcen:
+    def __init__(self):
+        self.alt = None  # (t, usage_usec, cgroup)
+
+    def messen(self, st, fallback):
+        out = {"kerne": None, "mem": None, "limit": None}
+        if st.get("da") and st.get("state") in ("running", "paused"):
+            cg = st.get("cgroup")
+            if cgroup_da(st):
+                basis = f"/sys/fs/cgroup{cg}"
+                m = re.search(r"usage_usec (\d+)", lesen(basis + "/cpu.stat"))
+                jetzt = time.monotonic()
+                if m:
+                    u = int(m.group(1))
+                    if self.alt and self.alt[2] == cg:
+                        out["kerne"] = max(0, u - self.alt[1]) / 1e6 / max(0.05, jetzt - self.alt[0])
+                    self.alt = (jetzt, u, cg)
+                cur = lesen(basis + "/memory.current").strip()
+                out["mem"] = int(cur) if cur.isdigit() else None
+                lim = lesen(basis + "/memory.max").strip()
+                out["limit"] = int(lim) if lim.isdigit() else None
+            elif fallback:
+                out.update(fallback)
+        mem = {}
+        for z in lesen("/proc/meminfo").splitlines():
+            f = z.split()
+            if len(f) >= 2:
+                mem[f[0].rstrip(":")] = int(f[1]) * 1024
+        out["ram_frei"] = mem.get("MemAvailable")
+        out["ram_gesamt"] = mem.get("MemTotal")
+        u, t = lesen(GPU_DIR + "/mem_info_gtt_used").strip(), lesen(GPU_DIR + "/mem_info_gtt_total").strip()
+        out["gtt"] = (int(u), int(t)) if u.isdigit() and t.isdigit() else None
+        return out
+
+
+# ---------- Modell-Tempo aus llama-server.log ----------
+RE_PP = re.compile(r"task (\d+) \| prompt processing, n_tokens =\s*(\d+), progress =\s*([\d.]+), "
+                   r"t =\s*([\d.]+) s / ([\d.]+) tokens per se")
+RE_TG = re.compile(r"task (\d+) \| n_gen =\s*(\d+), tg =\s*([\d.]+) t/s(?:, tg_3s =\s*([\d.]+) t/s)?")
+RE_PE = re.compile(r"task (\d+) \| prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens .*?([\d.]+) tokens per second")
+RE_EV = re.compile(r"task (\d+) \|\s+eval time =\s*([\d.]+) ms /\s*(\d+) tokens .*?([\d.]+) tokens per second")
+
+
+class Tempo:
+    def __init__(self):
+        self.sig = None
+        self.r = {"phase": None, "verlauf": [], "letzte": None}
+        self.geaendert = 0.0  # time.time() der letzten Änderung (mtime)
+
+    def lesen(self):
+        try:
+            st = os.stat(LLAMA_LOG)
+        except OSError:
+            self.r = {"phase": None, "verlauf": [], "letzte": None}
+            return self.r
+        self.geaendert = st.st_mtime
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        if sig == self.sig:
+            return self.r
+        self.sig = sig
+        r = {"phase": "wartet", "verlauf": [], "letzte": None}
+        laden = None
+        letzte_pe = None
+        for z in ende_lesen(LLAMA_LOG, 192 * 1024).splitlines():
+            if "llama_server: initializing" in z or "load_model: loading model" in z:
+                laden = True
+            elif "model loaded" in z or "listening on" in z:
+                laden = False
+            if "print_timing" not in z:
+                continue
+            m = RE_TG.search(z)
+            if m:
+                rate = float(m.group(4) or m.group(3))
+                r.update(phase="schreibt", rate=rate, n_gen=int(m.group(2)), task=m.group(1))
+                r["verlauf"].append(rate)
+                continue
+            m = RE_PP.search(z)
+            if m:
+                p = float(m.group(3))
+                r.update(phase="liest" if p < 0.999 else "schreibt", pct=p * 100, n_pp=int(m.group(2)),
+                         rate=float(m.group(5)), n_gen=None, task=m.group(1))
+                continue
+            m = RE_PE.search(z)
+            if m:
+                letzte_pe = (int(m.group(3)), float(m.group(4)))
+                continue
+            m = RE_EV.search(z)
+            if m:
+                r["phase"] = "wartet"
+                r["letzte"] = {"n": int(m.group(3)), "rate": float(m.group(4)), "pe": letzte_pe}
+                r["verlauf"].append(float(m.group(4)))
+        if laden:
+            r["phase"] = "lädt"
+        self.r = r
+        return r
+
+
+# ---------- Agent-Protokoll aus <id>.jsonl ----------
+def emoji_font():
+    """Emojis nur, wenn ein Farb-Emoji-Font da ist – sonst zeigt kitty Kästchen."""
+    try:
+        r = subprocess.run(["fc-list", ":charset=1f9e0", "family"], capture_output=True, text=True, timeout=2)
+        return bool(r.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+# denkt / antwortet / bash / write / edit / read / anderes Werkzeug
+ICON = dict(zip(("denkt", "text", "bash", "write", "edit", "read", "tool"),
+                ("🧠", "💬", "🔧", "📝", "📝", "📖", "🔧") if emoji_font() else
+                ("∴", "»", "$", "◆", "◇", "≡", "▸")))
+
+
+def werkzeug_text(name, args):
+    a = args if isinstance(args, dict) else {}
+    if name == "bash":
+        return ICON["bash"], "bash: " + einzeilig(a.get("command", ""))
+    if name in ("write", "edit"):
+        zus = f"  ({len(a['content'])} Zeichen)" if name == "write" and isinstance(a.get("content"), str) else ""
+        return ICON[name], f"{name}: {a.get('path', a.get('file_path', '?'))}{zus}"
+    if name == "read":
+        return ICON["read"], "read: " + str(a.get("path", a.get("file_path", "?")))
+    return ICON["tool"], f"{name}: " + einzeilig(json.dumps(a, ensure_ascii=False))[:200]
+
+
+class Strom:
+    MAX_LESEN = 8 * 1024 * 1024  # je Takt höchstens so viel nachlesen (große Protokolle holt er stückweise ein)
+
+    def __init__(self, pfad):
+        self.pfad = pfad
+        self.pos = 0
+        self.rest = b""
+        self.ino = None
+        self.eingeholt = False
+        self.schritte = []      # {"t", "icon", "text", "rechts", "farbe", "zeile2", "z2farbe", "aktiv"}
+        self.tools = {}         # toolCallId → Schritt
+        self.bloecke = {}       # contentIndex → gerade gestreamter Block {"art", "text", "schritt", "t0", "name"}
+        self.block = None       # zuletzt aktiver Block (für die ›-Zeilen)
+        self.runden = self.werkzeuge = self.fehler = self.token = 0
+        self.t_bekannt = None   # letzte bekannte Zeit aus dem Protokoll (beim Einholen)
+        self.ende = None
+        self.antwort = ""       # Text der aktuellen/letzten Assistenten-Nachricht
+        self.groesse = 0
+
+    def jetzt(self, live):
+        return time.time() if live else self.t_bekannt
+
+    def schritt(self, t, icon, text, farbe=TEXT, **kw):
+        s = {"t": t, "icon": icon, "text": text, "rechts": "", "farbe": farbe, "zeile2": None,
+             "z2farbe": GRAU, "aktiv": False}
+        s.update(kw)
+        self.schritte.append(s)
+        del self.schritte[:-200]
+        return s
+
+    def lesen(self):
+        try:
+            st = os.stat(self.pfad)
+        except OSError:
+            return
+        if self.ino is not None and (st.st_ino != self.ino or st.st_size < self.pos):
+            self.__init__(self.pfad)
+        self.ino = st.st_ino
+        self.groesse = st.st_size
+        if st.st_size <= self.pos:
+            self.eingeholt = True
+            return
+        live = self.eingeholt
+        try:
+            with open(self.pfad, "rb") as f:
+                f.seek(self.pos)
+                daten = f.read(self.MAX_LESEN)
+        except OSError:
+            return
+        self.pos += len(daten)
+        zeilen = (self.rest + daten).split(b"\n")
+        self.rest = zeilen.pop()  # unvollständige letzte Zeile puffern
+        for z in zeilen:
+            try:
+                e = json.loads(z)
+            except ValueError:
+                continue
+            if isinstance(e, dict):
+                try:
+                    self.ereignis(e, live)
+                except (KeyError, TypeError, AttributeError, ValueError):
+                    pass
+        if self.pos >= st.st_size:
+            self.eingeholt = True
+
+    def ereignis(self, e, live):
+        typ = e.get("type")
+        msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+        if typ == "session" and e.get("timestamp"):
+            try:
+                self.t_bekannt = datetime.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+        if msg.get("timestamp") and typ in ("message_start", "message_end"):
+            self.t_bekannt = max(self.t_bekannt or 0, msg["timestamp"] / 1000)
+        t = self.jetzt(live)
+
+        if typ == "turn_start":
+            self.runden += 1
+        elif typ == "message_start" and msg.get("role") == "assistant":
+            self.antwort = ""
+            self.bloecke, self.block = {}, None
+        elif typ == "message_update":
+            ae = e.get("assistantMessageEvent") or {}
+            at = ae.get("type", "")
+            ci = ae.get("contentIndex", 0)
+            b = self.bloecke.get(ci)
+            if at == "thinking_start":
+                b = {"art": "denkt", "text": "", "t0": t if live else None, "n": 0,
+                     "schritt": self.schritt(t, ICON["denkt"], "denkt …", aktiv=True)}
+                self.bloecke[ci] = self.block = b
+            elif at == "text_start":
+                b = {"art": "schreibt", "text": "", "t0": t if live else None, "n": 0,
+                     "schritt": self.schritt(t, ICON["text"], "antwortet …", aktiv=True)}
+                self.bloecke[ci] = self.block = b
+            elif at == "toolcall_start":
+                name = ae.get("toolName") or "werkzeug"
+                s = self.schritt(t, "⋯", f"{name}: Aufruf wird geschrieben …", aktiv=True)
+                b = {"art": "aufruf", "text": "", "t0": t if live else None, "n": 0, "schritt": s, "name": name}
+                self.bloecke[ci] = self.block = b
+                if ae.get("id"):
+                    self.tools[ae["id"]] = s
+            elif at in ("thinking_delta", "text_delta", "toolcall_delta") and b:
+                d = ae.get("delta", "")
+                b["text"] = (b["text"] + d)[-6000:]
+                b["n"] += len(d)
+                self.block = b
+                if at == "text_delta":
+                    self.antwort += d
+                s = b["schritt"]
+                if b["art"] == "denkt":
+                    s["text"] = f"denkt … ({b['n']} Zeichen)"
+                elif b["art"] == "schreibt":
+                    s["text"] = f"antwortet … ({b['n']} Zeichen)"
+                else:
+                    s["text"] = f"{b['name']}: Aufruf wird geschrieben … ({b['n']} Zeichen)"
+            elif at in ("thinking_end", "text_end"):
+                b = self.bloecke.pop(ci, None)
+                if b:
+                    s = b["schritt"]
+                    inhalt = ae.get("content") if isinstance(ae.get("content"), str) else b["text"]
+                    s["text"] = einzeilig(inhalt) or ("(leer)" if at == "text_end" else "denkt")
+                    s["aktiv"] = False
+                    if live and b.get("t0"):
+                        s["rechts"] = ms_txt((t - b["t0"]) * 1000)
+                    if at == "text_end" and isinstance(inhalt, str):
+                        self.antwort = inhalt
+                if self.block is b:
+                    self.block = next(reversed(self.bloecke.values()), None)
+            elif at == "toolcall_end":
+                b = self.bloecke.pop(ci, None)
+                tc = ae.get("toolCall") or {}
+                s = self.tools.get(tc.get("id")) or (b or {}).get("schritt")
+                if s is None:
+                    s = self.schritt(t, ICON["tool"], "")
+                if tc.get("id"):
+                    self.tools[tc["id"]] = s
+                s["icon"], s["text"] = werkzeug_text(tc.get("name", "?"), tc.get("arguments"))
+                s["rechts"], s["aktiv"] = "bereit", False
+                if self.block is b:
+                    self.block = next(reversed(self.bloecke.values()), None)
+        elif typ == "tool_execution_start":
+            s = self.tools.get(e.get("toolCallId"))
+            if s is None:
+                s = self.schritt(t, ICON["tool"], "")
+                self.tools[e.get("toolCallId")] = s
+            s["icon"], s["text"] = werkzeug_text(e.get("toolName", "?"), e.get("args"))
+            s["rechts"], s["aktiv"], s["t_start"] = "läuft", True, (t if live else None)
+            self.werkzeuge += 1
+        elif typ == "tool_execution_end":
+            s = self.tools.get(e.get("toolCallId"))
+            if s is None:
+                s = self.schritt(t, *werkzeug_text(e.get("toolName", "?"), {}))
+            fehler = bool(e.get("isError"))
+            if fehler:
+                self.fehler += 1
+            texte = [c.get("text", "") for c in ((e.get("result") or {}).get("content") or [])
+                     if isinstance(c, dict) and c.get("type") == "text"]
+            erste = next((einzeilig(x) for x in "\n".join(texte).splitlines() if x.strip()), "")
+            s["rechts"] = ("✘ " if fehler else "✔ ") + ms_txt(e.get("durationMs"))
+            s["rfarbe"] = ROT if fehler else GRUEN
+            s["aktiv"] = False
+            s["zeile2"] = "↳ " + (erste or "(keine Ausgabe)")
+            s["z2farbe"] = ROT if fehler else GRAU
+        elif typ == "message_end" and msg.get("role") == "assistant":
+            self.token += int((msg.get("usage") or {}).get("output") or 0)
+            if msg.get("stopReason") in ("error", "aborted"):
+                self.fehler += msg.get("stopReason") == "error"
+                self.schritt(t, "✘", "Modell: " + einzeilig(msg.get("errorMessage") or msg["stopReason"]), ROT)
+            for b in self.bloecke.values():  # nicht abgeschlossene Blöcke (Abbruch) nicht ewig „aktiv“
+                b["schritt"]["aktiv"] = False
+            self.bloecke, self.block = {}, None
+        elif typ == "agent_settled":
+            abbruch = bool(e.get("aborted"))
+            self.ende = "abgebrochen" if abbruch else "fertig"
+            self.schritt(t, "■", "abgebrochen" if abbruch else "fertig", ORANGE if abbruch else GRUEN)
+            self.bloecke, self.block = {}, None
+
+    def laufend(self):
+        """Was gerade passiert, für die ›-Zeilen: (titel, text) oder None."""
+        if self.block:
+            titel = {"denkt": "denkt", "schreibt": "antwortet",
+                     "aufruf": f"{self.block.get('name', '')}-Aufruf"}[self.block["art"]]
+            return titel, self.block["text"]
+        aktiv = [s for s in self.schritte if s.get("rechts") == "läuft"]
+        if aktiv:
+            return "führt aus", aktiv[-1]["text"]
+        return None
+
+
+# ---------- Anzeige ----------
+STATUS_FARBE = {"läuft": LILA, "fertig": GRUEN, "fehler": ROT, "abgebrochen": ORANGE}
+
+
+def aufgabe_lesen():
+    try:
+        a = json.loads(lesen(AKT + "/aktuell.json") or "null")
+    except ValueError:
+        return None
+    if not isinstance(a, dict) or not re.fullmatch(r"[\w.\-]+", str(a.get("id", ""))):
+        return None
+    return a
+
+
+def protokoll_zeilen(strom, w, n):
+    zeilen = []
+    for s in strom.schritte[-n:]:
+        zeit = time.strftime("%H:%M:%S", time.localtime(s["t"])) if s.get("t") else "  ·     "
+        icon = s["icon"] + " " * (2 - breite(s["icon"]))
+        rechts = s.get("rechts", "")
+        if rechts == "läuft" and s.get("t_start"):
+            rechts = "läuft " + dauer(time.time() - s["t_start"])
+        rfarbe = s.get("rfarbe") or (LILA if s.get("aktiv") or rechts.startswith("läuft") else GRAU)
+        farbe = LILA if s.get("aktiv") else s["farbe"]
+        links = GRAU + zeit + "  " + AUS + farbe + icon + " " + s["text"]
+        zeilen.append(links_rechts(links, (rfarbe + rechts + AUS) if rechts else "", w))
+        if s.get("zeile2"):
+            zeilen.append(" " * 10 + s["z2farbe"] + kuerzen(s["zeile2"], w - 10) + AUS)
+    return zeilen[-n:]
+
+
+def bild(c, res, wache, tempo, aufgabe, strom, w, h, hinweis):
+    st = c
+    laeuft = st.get("da") and st.get("state") == "running"
+    pausiert = st.get("da") and st.get("state") == "paused"
+    jetzt = time.time()
+
+    # Kopf
+    if laeuft:
+        rechts = GRUEN + "● läuft" + AUS
+    elif pausiert:
+        rechts = ORANGE + "‖ pausiert" + AUS
+    elif st.get("da"):
+        rechts = GRAU + "○ " + st.get("state", "?") + AUS
+    elif st.get("ok") is False:
+        rechts = ORANGE + "podman nicht erreichbar" + AUS
+    else:
+        rechts = GRAU + "○ aus" + AUS
+    if (laeuft or pausiert) and st.get("start"):
+        rechts += GRAU + "  seit " + dauer(jetzt - st["start"]) + AUS
+    z = [kopf("SANDBOX", rechts, w), ""]
+
+    # Container + Ressourcen
+    z.append(abschnitt("CONTAINER", w, NAME))
+    if st.get("da"):
+        gpu = (ORANGE + "GPU an" + AUS) if st.get("gpu") else (GRAU + "nur CPU" + AUS)
+        z.append(links_rechts(TEXT + st.get("modell", "?"),
+                              GRAU + "ctx " + str(st.get("ctx", "?")) + "  " + AUS + gpu, w))
+        k = res.get("kerne")
+        if k is not None:
+            p = k * 100 / NCPU
+            cpu = f"{zahl(k)} Kerne  {p:.0f} %"
+        else:
+            p, cpu = 0, "…"
+        mem = res.get("mem")
+        ram = ("RAM " + gb(mem) + (" / " + gb(res["limit"], 0) if res.get("limit") else "") + " GB") if mem else "RAM …"
+        bw = max(8, min(24, w - 4 - breite(cpu) - breite(ram) - 6))
+        z.append(GRAU + "CPU " + balken(p if not pausiert else 0, bw, GRAU if pausiert else LILA)
+                 + " " + TEXT + cpu + AUS + " " * max(2, w - 4 - bw - 1 - breite(cpu) - breite(ram)) + TEXT + ram + AUS)
+    else:
+        z.append(GRAU + "kein Container" + AUS)
+    teile = []
+    rf = res.get("ram_frei")
+    if rf is not None:
+        f = ROT + FETT if rf < 2 * GB else ORANGE if rf < 3 * GB else TEXT
+        teile.append(GRAU + "RAM frei " + f + gb(rf) + " GB" + AUS)
+    if res.get("gtt"):
+        u, t = res["gtt"]
+        f = ROT + FETT if t - u < 3 * GB else ORANGE if t - u < 4 * GB else TEXT
+        teile.append(GRAU + "GTT " + f + gb(u) + " / " + gb(t) + " GB" + GRAU + " (frei " + gb(t - u) + ")" + AUS)
+    z.append("   ".join(teile) if teile else GRAU + "System: keine Werte" + AUS)
+    wl = ""
+    for zl in reversed(ende_lesen(WAECHTER_LOG, 4096).splitlines()):
+        if zl.strip():
+            wl = zl.strip(); break
+    wfarbe = ROT + FETT if "NOTBREMSE" in wl else GRAU
+    z.append(links_rechts(GRAU + "Wächter " + ((GRUEN + "● wacht" + AUS) if wache else (GRAU + "○ aus" + AUS))
+                          + ("  " + wfarbe + einzeilig(wl) if wl else ""), "", w))
+
+    # Modell
+    z.append(abschnitt("MODELL", w))
+    ph = tempo.get("phase")
+    spark_n = max(8, min(24, w // 4))
+    spark = sparkline(tempo.get("verlauf", []), spark_n)
+    if not (laeuft or pausiert):
+        links = GRAU + "aus"
+        let = tempo.get("letzte")
+        if let:
+            links += f"  ·  zuletzt {let['n']} Token mit {zahl(let['rate'], 2)} tok/s"
+    elif pausiert:
+        links = ORANGE + "pausiert"
+    elif ph == "lädt":
+        links = LILA + "lädt Modell …"
+    elif ph == "liest":
+        links = (LILA + "liest ein " + TEXT + f"{tempo.get('pct', 0):.0f} %" + GRAU
+                 + f"  ·  {tempo.get('n_pp', 0)} Token  ·  {zahl(tempo.get('rate', 0))} tok/s")
+    elif ph == "schreibt":
+        ng = tempo.get("n_gen")
+        links = (LILA + "schreibt " + TEXT + zahl(tempo.get("rate", 0), 2) + " tok/s" + GRAU
+                 + (f"  ·  {ng} Token" if ng is not None else "  ·  beginnt"))
+        if jetzt - tempo.get("_mtime", jetzt) > 30:
+            links += ORANGE + f"  (Log still seit {dauer(jetzt - tempo['_mtime'])})"
+    elif ph == "wartet":
+        links = GRAU + "wartet"
+    else:
+        links = GRAU + "kein Log"
+    z.append(links_rechts(links + AUS, LILA + spark + AUS if spark else "", w))
+    let = tempo.get("letzte")
+    if let and (laeuft or pausiert):
+        t2 = f"letzte Antwort {let['n']} Token · {zahl(let['rate'], 2)} tok/s"
+        if let.get("pe"):
+            t2 += f"   eingelesen {let['pe'][0]} Token · {zahl(let['pe'][1])} tok/s"
+        z.append(GRAU + kuerzen(t2, w) + AUS)
+
+    # Aufgabe
+    z.append(abschnitt("AUFGABE", w))
+    if aufgabe:
+        s = aufgabe.get("status", "?")
+        start = aufgabe.get("start") or jetzt
+        ende = aufgabe.get("ende")
+        lz = dauer((ende or jetzt) - start)
+        sf = STATUS_FARBE.get(s, TEXT)
+        zus = ""
+        if s == "läuft" and not (laeuft or pausiert) and st.get("ok") is not False:
+            zus = ORANGE + "  (Container weg – verwaist)"
+        z.append(links_rechts(FETT + TEXT + aufgabe.get("name", "?") + AUS + "  " + sf + "● " + s + AUS
+                              + GRAU + "  " + lz + zus + AUS,
+                              GRAU + kuerzen(str(aufgabe.get("cwd", "")), max(10, w // 3)) + AUS, w))
+        z.append(TEXT + kuerzen(einzeilig(aufgabe.get("auftrag", "")), w) + AUS)
+    else:
+        z.append(GRAU + "keine Aufgabe" + AUS)
+
+    # Agent
+    unten = []
+    if strom:
+        lauf = strom.laufend()
+        if lauf:
+            titel, text = lauf
+            zeilen = umbrechen(einzeilig(text) or "…", w - 2)
+            unten.append(LILA + "› " + GRAU + titel + AUS)
+            unten.extend(TEXT + "  " + x + AUS for x in zeilen[-2:])
+        elif aufgabe and aufgabe.get("status") != "läuft":
+            antw = lesen(f"{AKT}/{aufgabe['id']}.antwort.txt").strip() or strom.antwort.strip()
+            zeilen = umbrechen(einzeilig(antw) or "(keine Antwort)", w - 2)
+            unten.append(GRAU + "ERGEBNIS" + ("  (ganz: l)" if len(zeilen) > 2 else "") + AUS)
+            unten.extend(TEXT + "  " + x + AUS for x in zeilen[:2])
+        elif strom.schritte:
+            unten.append(GRAU + "› wartet aufs Modell …" + AUS)
+    if not (laeuft or pausiert):
+        unten.append(GRAU + kuerzen(f"Start: {SB.replace(os.path.expanduser('~'), '~')}/sandbox, "
+                                    "dann aufgabe <name> \"<auftrag>\"", w) + AUS)
+    zaehler = ""
+    if strom:
+        zaehler = (f"runden {strom.runden} · werkzeuge {strom.werkzeuge} · "
+                   + (ROT if strom.fehler else GRAU) + f"fehler {strom.fehler}" + GRAU
+                   + f" · token {strom.token}")
+    z.append(abschnitt("AGENT", w, zaehler))
+    platz = h - len(z) - len(unten) - 2
+    if strom and not strom.eingeholt and strom.groesse:
+        z.append(GRAU + f"lese Protokoll … {strom.pos * 100 // strom.groesse} %" + AUS)
+        platz -= 1
+    if strom and strom.schritte:
+        pz = protokoll_zeilen(strom, w, max(1, min(16, platz)))
+        z.extend(pz)
+        platz -= len(pz)
+    elif aufgabe:
+        z.append(GRAU + "noch keine Ereignisse" + AUS)
+        platz -= 1
+    else:
+        z.append(GRAU + "kein Protokoll" + AUS)
+        platz -= 1
+    z.extend([""] * max(0, platz))
+    z.extend(unten)
+    z.append("")
+    z.append(hinweis)
+    return "\x1b[H" + "\x1b[K\n".join(z[:h]) + "\x1b[K\x1b[J"
+
+
+def antwort_bild(aufgabe, strom, w, h, oben):
+    titel = "ANTWORT"
+    text = ""
+    if aufgabe:
+        titel += "  " + aufgabe.get("name", "")
+        text = lesen(f"{AKT}/{aufgabe['id']}.antwort.txt").strip()
+        if not text and strom:
+            text = strom.antwort.strip()
+            if text and aufgabe.get("status") == "läuft":
+                titel += "  (läuft noch)"
+    zeilen = umbrechen(text or "(noch keine Antwort)", w)
+    n = max(1, h - 4)
+    oben = max(0, min(oben, len(zeilen) - n))
+    pos = f"{oben + 1}–{min(len(zeilen), oben + n)} / {len(zeilen)}"
+    z = [kopf(titel, GRAU + pos + AUS, w), ""]
+    z.extend(TEXT + x + AUS for x in zeilen[oben:oben + n])
+    z.extend([""] * (n - len(zeilen[oben:oben + n])))
+    z.append(GRAU + "[↑↓ Bild↑↓] scrollen  [Esc/l] zurück" + AUS)
+    return "\x1b[H" + "\x1b[K\n".join(z[:h]) + "\x1b[K\x1b[J", oben
+
+
+STANDARD_HINWEIS = GRAU + "[p] pause [w] weiter [x x] stopp [l] antwort [q] zu" + AUS
+
+
+class Zustand:
+    def __init__(self):
+        self.c = Container()
+        self.res = Ressourcen()
+        self.tempo = Tempo()
+        self.strom = None
+        self.aufgabe = None
+        self.r = {}
+        self.t = {}
+
+    def aktualisieren(self):
+        self.aufgabe = aufgabe_lesen()
+        aid = self.aufgabe["id"] if self.aufgabe else None
+        if aid and (self.strom is None or not self.strom.pfad.endswith("/" + aid + ".jsonl")):
+            self.strom = Strom(f"{AKT}/{aid}.jsonl")
+        elif not aid:
+            self.strom = None
+        if self.strom:
+            self.strom.lesen()
+        self.r = self.res.messen(self.c.stand, self.c.stats)
+        self.t = dict(self.tempo.lesen())
+        self.t["_mtime"] = self.tempo.geaendert
+
+    def bild(self, w, h, hinweis):
+        return bild(self.c.stand, self.r, self.c.wache, self.t, self.aufgabe, self.strom, w, h, hinweis)
+
+
+# ---------- Hauptschleife ----------
+def einmal():
+    zs = Zustand()
+    zs.c.stand = zs.c.ps()
+    try:
+        zs.c.wache = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", WAECHTER],
+                                    capture_output=True).returncode == 0
+    except OSError:
+        pass
+    if zs.c.stand.get("da") and not cgroup_da(zs.c.stand):
+        zs.c.stats = zs.c.stats_holen()
+    zs.aktualisieren()
+    time.sleep(1)
+    zs.aktualisieren()
+    w = int(os.environ.get("COLUMNS", "86"))
+    h = int(os.environ.get("LINES", "31"))
+    s = zs.bild(w, h, STANDARD_HINWEIS)
+    print(s.replace("\x1b[H", "").replace("\x1b[K", "").replace("\x1b[J", ""))
+
+
+def befehl(zs, aktion, melde):
+    """podman pause/unpause/kill – nur auf NAME, im Hintergrund."""
+    assert aktion in ("pause", "unpause", "kill")
+
+    def lauf():
+        try:
+            r = subprocess.run(["podman", aktion, NAME], capture_output=True, text=True, timeout=20)
+            ok = r.returncode == 0
+            melde({"pause": "pausiert", "unpause": "läuft weiter", "kill": "gestoppt"}[aktion] if ok
+                  else "fehlgeschlagen: " + einzeilig(r.stderr)[:80])
+        except (OSError, subprocess.SubprocessError) as e:
+            melde("fehlgeschlagen: " + str(e)[:80])
+        zs.c.weck.set()
+    threading.Thread(target=lauf, daemon=True).start()
+
+
+def main():
+    fd = sys.stdin.fileno()
+    alt_tty = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    neu = termios.tcgetattr(fd)
+    neu[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSADRAIN, neu)
+    out = sys.stdout
+    out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
+    zs = Zustand()
+    zs.c.start()
+    ui = {"meldung": "", "bis": 0.0, "kill": 0.0, "ansicht": "haupt", "oben": 0}
+
+    def melde(text, farbe=TEXT, sek=3):
+        ui["meldung"], ui["bis"] = farbe + text + AUS, time.monotonic() + sek
+
+    def melde_container(text):
+        melde(f"{NAME}: {text}", ROT if text.startswith("fehl") else TEXT)
+
+    def zeichnen(*_):
+        try:
+            w, h = os.get_terminal_size()
+        except OSError:
+            w, h = 86, 31
+        if ui["ansicht"] == "antwort":
+            s, ui["oben"] = antwort_bild(zs.aufgabe, zs.strom, w, h, ui["oben"])
+        else:
+            if time.monotonic() < ui["kill"]:
+                hinweis = FETT + ROT + f"[x] nochmal = Container {NAME} stoppen (podman kill)" + AUS
+            elif ui["meldung"] and time.monotonic() < ui["bis"]:
+                hinweis = ui["meldung"]
+            else:
+                hinweis = STANDARD_HINWEIS
+            s = zs.bild(w, h, hinweis)
+        out.write(s)
+        out.flush()
+
+    signal.signal(signal.SIGWINCH, zeichnen)
+    try:
+        naechster = 0.0
+        while True:
+            jetzt = time.monotonic()
+            if jetzt >= naechster:
+                zs.aktualisieren()
+                naechster = jetzt + 1.0
+                zeichnen()
+            r, _, _ = select.select([fd], [], [], max(0.0, naechster - time.monotonic()))
+            if not r:
+                continue
+            daten = os.read(fd, 64)
+            if daten == b"\x1b":
+                r, _, _ = select.select([fd], [], [], 0.05)
+                if not r:
+                    if ui["ansicht"] == "antwort":
+                        ui["ansicht"] = "haupt"; zeichnen(); continue
+                    return
+                daten += os.read(fd, 64)
+            if ui["ansicht"] == "antwort":
+                try:
+                    h = os.get_terminal_size()[1]
+                except OSError:
+                    h = 31
+                seite = max(1, h - 5)
+                if daten in (b"l", b"L", b"q", b"Q"):
+                    ui["ansicht"] = "haupt"
+                elif daten in (b"\x1b[A", b"\x1bOA", b"k"):
+                    ui["oben"] -= 1
+                elif daten in (b"\x1b[B", b"\x1bOB", b"j"):
+                    ui["oben"] += 1
+                elif daten in (b"\x1b[5~", b"b"):
+                    ui["oben"] -= seite
+                elif daten in (b"\x1b[6~", b" "):
+                    ui["oben"] += seite
+                elif daten in (b"\x1b[H", b"\x1bOH", b"g"):
+                    ui["oben"] = 0
+                elif daten in (b"\x1b[F", b"\x1bOF", b"G"):
+                    ui["oben"] = 10 ** 9
+                ui["oben"] = max(0, ui["oben"])
+                zeichnen()
+                continue
+            st = zs.c.stand
+            da = st.get("da")
+            if daten in (b"q", b"Q"):
+                return
+            if daten == b"l":
+                ui["ansicht"], ui["oben"] = "antwort", 0
+            elif daten == b"p":
+                if da and st.get("state") == "running":
+                    befehl(zs, "pause", melde_container); melde("pausiere …")
+                else:
+                    melde("Container ist schon pausiert" if da and st.get("state") == "paused"
+                          else "Container läuft nicht", GRAU)
+            elif daten == b"w":
+                if da and st.get("state") == "paused":
+                    befehl(zs, "unpause", melde_container); melde("weiter …")
+                else:
+                    melde("Container ist nicht pausiert", GRAU)
+            elif daten == b"x":
+                if not da or st.get("state") not in ("running", "paused"):
+                    melde("Container läuft nicht", GRAU)
+                    ui["kill"] = 0.0
+                elif time.monotonic() < ui["kill"]:
+                    ui["kill"] = 0.0
+                    befehl(zs, "kill", melde_container); melde("stoppe …", ROT)
+                else:
+                    ui["kill"] = time.monotonic() + 3
+            if daten != b"x":
+                ui["kill"] = 0.0
+            zeichnen()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, alt_tty)
+        out.write("\x1b[?25h"); out.flush()
+
+
+if __name__ == "__main__":
+    if "--einmal" in sys.argv:
+        einmal()
+    else:
+        try:
+            main()
+        except KeyboardInterrupt:
+            pass

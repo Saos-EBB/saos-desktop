@@ -321,6 +321,7 @@ hl.bind(mod .. " + dead_acute",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/b
 hl.bind(mod .. " + SHIFT + dead_grave", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile keys"))  -- Meta+` (Shift+´) dasselbe
 hl.bind(mod .. " + dead_circumflex", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile ports")) -- Meta+^: offene Ports
 hl.bind(mod .. " + S",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sys"))   -- Meta+S: Systemmonitor
+hl.bind(mod .. " + V",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sandbox"))  -- Meta+V: LLM-Sandbox live (saos-sandbox-tile)
 hl.bind(mod .. " + X",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs sec"))   -- Meta+X: Security-Punkte (update.logs)
 hl.bind(mod .. " + C",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs tec"))   -- Meta+C: Tech-Updates weekly (update.logs)
 hl.bind(mod .. " + SHIFT + space", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-ring")) -- Ring über alle Kacheln
@@ -509,6 +510,12 @@ hl.window_rule({
     name  = "saos-tile-sk3",
     match = { class = "^saos-tile$", title = "^SK3$" },
     size  = { 520, 200 },
+})
+-- SANDBOX (Meta+V): LLM-Sandbox live – Container, Modell-Tempo, Aufgabe, Agent-Protokoll; ohne Scrollen
+hl.window_rule({
+    name  = "saos-tile-sandbox",
+    match = { class = "^saos-tile$", title = "^SANDBOX$" },
+    size  = { 760, 620 },
 })
 
 -- Nachricht von `timer -m` (saos-timer-tile): eigene Klasse, damit saos-tile sie nicht mit schließt
