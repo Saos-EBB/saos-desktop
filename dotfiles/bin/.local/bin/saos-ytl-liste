@@ -13,12 +13,32 @@ try:
 except FileNotFoundError:
     dateien = []
 dateien.sort(key=lambda e: e.stat().st_mtime, reverse=True)
-daten = json.dumps({"ordner": ordner, "dateien": [e.name for e in dateien]}, ensure_ascii=False)
+
+# Länge je Datei in s (für die Tile-Liste „musik/yt“ in der Kachel); ffprobe nur für neue/geänderte Dateien,
+# der Rest kommt aus dem Cache (Schlüssel: Name + mtime)
+CACHE = os.path.expanduser("~/.cache/saos-ytl-laengen.json")
+try:
+    with open(CACHE) as f: cache = json.load(f)
+except (OSError, ValueError):
+    cache = {}
+laengen, neu_cache = {}, {}
+for e in dateien:
+    k = f"{e.name}|{int(e.stat().st_mtime)}"
+    s = cache.get(k)
+    if s is None:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", e.path], capture_output=True, text=True)
+        try: s = round(float(r.stdout.strip()))
+        except ValueError: s = 0
+    neu_cache[k] = s
+    if s: laengen[e.name] = s
+daten = json.dumps({"ordner": ordner, "dateien": [e.name for e in dateien], "laengen": laengen}, ensure_ascii=False)
 
 def schreiben(pfad, text):
     with open(pfad + ".tmp", "w") as f: f.write(text)
     os.replace(pfad + ".tmp", pfad)
 
+os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+schreiben(CACHE, json.dumps(neu_cache, ensure_ascii=False))
 schreiben(os.path.join(APPS, "yt-lokal", "liste.js"), f"window.SAOS_LISTE = {daten};\n")
 schreiben(os.path.join(APPS, "yt-skin", "lokal-liste.json"), daten + "\n")
 os.makedirs(ordner, exist_ok=True)
