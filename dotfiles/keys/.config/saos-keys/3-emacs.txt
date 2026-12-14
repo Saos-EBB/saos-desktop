@@ -1,36 +1,46 @@
-; Spickzettel Emacs (aktuelle Config; Umbau auf Strg+C/V/Z ist in Planung)
+; Spickzettel Emacs – nur eigene Belegung (saos-keys.el), Emacs-Standardtasten sind raus
 # Dateien
-Strg+X Strg+F | Datei öffnen (neuer Name = neue Datei)
-Strg+X Strg+S | speichern
-Strg+X K Enter | Datei schließen
+Strg+S / Strg+Shift+S | speichern / speichern unter
+Strg+E | öffnen (neuer Name = neue Datei)
+Strg+W | Datei schließen
+Strg+Q | Emacs beenden
 Strg+1 | Datei im Projekt öffnen
 Strg+2 | zwischen offenen Dateien wechseln
-Strg+X Strg+C | Emacs beenden
-# Dateimanager
+# Navigation
+Alt+↑ | raus: Datei → Dateimanager → Ordner hoch
+Alt+↓ / Enter | rein (im Dateimanager)
+Alt+← / Alt+→ | vorherige / nächste Datei
 Strg+3 | Dateimanager im Ordner der Datei
-Enter | öffnen
-^ | Ordner hoch
-+ | neuer Ordner
-C | kopieren
-R | umbenennen / verschieben
-D dann X | löschen (markieren, ausführen)
-Q | Dateimanager schließen
+Strg+L | zu Zeile springen
+Strg+← → / ↑ ↓ | Wort / Absatz springen
+Strg+Pos1 / Strg+Ende | Dateianfang / -ende
+Shift+Bewegung | markieren
 # Bearbeiten
-Strg+Leertaste | Markieren starten
-Alt+W | kopieren
-Strg+W | ausschneiden
-Strg+Y | einfügen
-Strg+/ | rückgängig
-Strg+S | in Datei suchen (nochmal = weiter)
-Alt+% | ersetzen (y / n / ! alle)
-Strg+G | abbrechen (immer)
+Strg+C / Strg+X | kopieren / ausschneiden (ohne Markierung: Zeile)
+Strg+V | einfügen
+Strg+Y / Strg+Shift+Y | rückgängig / wiederholen
+Strg+A | alles markieren
+Strg+F | suchen (Strg+F / ↓ weiter, ↑ zurück, Esc weg)
+Strg+T | ersetzen (y ja, n nein, ! alle)
+Strg+# | Zeile aus-/einkommentieren
+Strg+Rücktaste / Strg+Entf | Wort löschen
+# Dateimanager
+Strg+C / Strg+X → Strg+V | Datei kopieren / verschieben (im Zielordner einfügen)
+F2 | umbenennen
+Entf | löschen (fragt nach)
+Strg+N / Strg+Shift+N | neue Datei / neuer Ordner
+Leertaste / Einfg | mehrere markieren
+Esc | Dateimanager schließen
 # Code / Web
-Strg+! | im Projekt suchen
+Strg+Shift+F / Strg+! | im Projekt suchen
 Strg+4 / Strg+$ | zur Definition / zurück
 Strg+5 | Quick-Fix
 Strg+' | KI-Autocomplete an/aus (Tab übernimmt)
-# Lokaler Server
 Strg+6 / Strg+^ | Dev-Server starten / stoppen
 Strg+7 | localhost:3000 im Browser
 Strg+8 | Befehl im Projekt (build, test)
-Strg+X O / Strg+X 1 | anderes Fenster / nur dieses
+# Fenster & Ansicht
+Strg+Ö / Strg+Ä | anderes Fenster / nur dieses behalten
+Strg++ / Strg+- / Strg+0 | Schrift größer / kleiner / normal
+Strg+P / Alt+X | Befehlssuche (jeder Befehl per Name)
+Strg+G / Esc | abbrechen (Notbremse)
