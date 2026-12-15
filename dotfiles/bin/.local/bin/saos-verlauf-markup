@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""saos-verlauf-markup TEXT – gibt TEXT als Pango-Markup aus, jedes Zeichen im SAOS-Verlauf
+(rot -> pink -> lila -> blau). Für hyprlock-Labels (z. B. die Uhr)."""
+import html, sys
+
+VERLAUF = ["#ff3c50", "#ff5fa2", "#a05aff", "#4d8dff"]
+
+
+def farbe(t):
+    t = max(0.0, min(1.0, t)) * (len(VERLAUF) - 1)
+    i = min(int(t), len(VERLAUF) - 2)
+    a = [int(VERLAUF[i][k:k + 2], 16) for k in (1, 3, 5)]
+    b = [int(VERLAUF[i + 1][k:k + 2], 16) for k in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * (t - i)) for x, y in zip(a, b))
+
+
+text = " ".join(sys.argv[1:])
+n = max(1, len(text) - 1)
+print("".join(f'<span foreground="{farbe(i / n)}">{html.escape(c)}</span>' for i, c in enumerate(text)))

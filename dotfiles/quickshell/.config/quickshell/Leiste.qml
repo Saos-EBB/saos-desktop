@@ -39,7 +39,8 @@ PanelWindow {
                 height: parent.height
                 text: modelData.name
                 gewaehlt: modelData.active
-                onLinks: modelData.activate()
+                // activate() schickt "workspace N" – das versteht die Lua-Config (hyprland.lua) nicht mehr
+                onLinks: Hyprland.dispatch("hl.dsp.focus({workspace = " + modelData.id + "})")
             }
         }
     }

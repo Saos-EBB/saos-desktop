@@ -11,7 +11,16 @@ Rectangle {
     color: "#0b0b0d"
 
     readonly property color linie:  "#2a2a30"
-    readonly property color akzent: "#4d8dff"
+    readonly property color akzent: "#a05aff"   // Einzelakzent lila (Mitte des Verlaufs)
+    // SAOS-Verlauf rot -> pink -> lila -> blau, wie Desktop-Raster, Fensterrand und Leiste
+    readonly property var verlauf: ["#ff3c50", "#ff5fa2", "#a05aff", "#4d8dff"]
+    function verlaufFarbe(t) {
+        const n = verlauf.length - 1
+        t = Math.max(0, Math.min(1, t)) * n
+        const i = Math.min(Math.floor(t), n - 1), f = t - i
+        const a = Qt.color(verlauf[i]), b = Qt.color(verlauf[i + 1])
+        return Qt.rgba(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, 1)
+    }
     readonly property color text:   "#e6e6ea"
     readonly property string gast: config.gast || "gast"
 
@@ -40,24 +49,47 @@ Rectangle {
         }
     }
 
-    // --- Raster 48 px, wie saos-bg
-    Repeater {
-        model: Math.ceil(root.width / 48)
-        Rectangle { x: index * 48; width: 1; height: root.height; color: root.linie }
-    }
-    Repeater {
-        model: Math.ceil(root.height / 48)
-        Rectangle { y: index * 48; height: 1; width: root.width; color: root.linie }
+    // --- Raster 48 px, wie saos-bg: Linien im Verlauf (links rot -> rechts blau), 45 % hell
+    Item {
+        anchors.fill: parent
+        opacity: 0.45
+        Repeater {
+            model: Math.ceil(root.width / 48)
+            Rectangle { x: index * 48; width: 1; height: root.height; color: root.verlaufFarbe(x / root.width) }
+        }
+        Repeater {
+            model: Math.ceil(root.height / 48)
+            Rectangle {
+                y: index * 48; height: 1; width: root.width
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0;  color: root.verlauf[0] }
+                    GradientStop { position: 0.33; color: root.verlauf[1] }
+                    GradientStop { position: 0.66; color: root.verlauf[2] }
+                    GradientStop { position: 1.0;  color: root.verlauf[3] }
+                }
+            }
+        }
     }
 
-    // --- Passwortfeld: eckig, ohne Text; falsches Passwort = Feld wird nur leer
+    // --- Passwortfeld: eckig, ohne Text; falsches Passwort = Feld wird nur leer.
+    //     Rand im Verlauf: Verlaufsfläche, darüber 1 px kleiner das schwarze Feld
+    Rectangle {
+        width: 322; height: 46
+        anchors.centerIn: parent
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0;  color: root.verlauf[0] }
+            GradientStop { position: 0.33; color: root.verlauf[1] }
+            GradientStop { position: 0.66; color: root.verlauf[2] }
+            GradientStop { position: 1.0;  color: root.verlauf[3] }
+        }
+    }
     Rectangle {
         id: feld
         width: 320; height: 44
         anchors.centerIn: parent
         color: "#0b0b0d"
-        border.width: 1
-        border.color: root.akzent
 
         TextInput {
             id: passwort

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Liest cava-Raw-ASCII (Zeile = "v1;v2;…;") von stdin und schreibt die Balken als
 Blocktext nach $XDG_RUNTIME_DIR/saos-lockviz.txt. hyprlock zeigt die Datei als Label.
-Stille → leere Datei (nichts zu sehen). Farbe je Zeile: unten blau #4d8dff → oben pink #ff5fa2."""
+Stille → leere Datei (nichts zu sehen). Farbe je Zeile im SAOS-Verlauf: unten blau → lila → pink → oben rot."""
 import os
 import select
 import sys
@@ -18,8 +18,17 @@ def mischen(a, b, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-# Zeilenfarben von oben (pink) nach unten (blau), wie der cava-Verlauf auf dem Desktop
-FARBEN = [mischen("#4d8dff", "#ff5fa2", r / (ZEILEN - 1)) for r in range(ZEILEN - 1, -1, -1)]
+# Zeilenfarben im SAOS-Verlauf, wie der cava-Visualizer auf dem Desktop: oben rot -> unten blau
+VERLAUF = ["#ff3c50", "#ff5fa2", "#a05aff", "#4d8dff"]
+
+
+def verlauf(t):
+    t = max(0.0, min(1.0, t)) * (len(VERLAUF) - 1)
+    i = min(int(t), len(VERLAUF) - 2)
+    return mischen(VERLAUF[i], VERLAUF[i + 1], t - i)
+
+
+FARBEN = [verlauf(r / (ZEILEN - 1)) for r in range(ZEILEN)]   # Index 0 = oberste Zeile
 
 
 def schreiben(text):
