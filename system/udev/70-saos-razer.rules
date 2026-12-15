@@ -1,0 +1,4 @@
+# Razer BlackWidow V3 TKL: LED-Steuerung über /dev/hidraw für den angemeldeten User (kb-rgb, KBD-Kachel im Ring)
+KERNEL=="hidraw*", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0a24", TAG+="uaccess"
+# Tastendrücke nur dieser Tastatur lesen (kb-rgb ozk/pink), statt Gruppe input für alle Geräte
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0a24", TAG+="uaccess"
