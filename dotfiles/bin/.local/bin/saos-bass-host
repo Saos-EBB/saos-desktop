@@ -13,12 +13,15 @@
 # schickt das bei einem Fav und sobald ein Track öfter als 5-mal gespielt wurde.
 # Queue: {"cmd": "queue", "text": JSON {ix, loop, queue}} schreibt den Stand nach ~/.local/state/saos/yt-queue.json, daraus
 # entscheidet saos-yt beim Start, ob es ohne Brave lokal spielen kann (saos-yt-offline).
+# Hörverlauf: {"cmd": "log", "text": JSON {start, id, t, k, len}} hängt eine Zeile an ~/.local/state/saos/yt-history.jsonl
+# (ts lokal mit Zeitzone, start als Unix-Zeit). Das Fenster schickt das bei jedem gezählten Durchlauf (30 s gehört).
 # Protokoll: je Nachricht 4 Byte Länge + JSON, stdin/stdout.
 import json, os, re, struct, subprocess, sys, threading, time
 
 BOOST = os.environ.get("SAOS_BASSBOOST", os.path.expanduser("~/.local/bin/saos-bassboost"))
 ZUSTAND = os.path.expanduser("~/.local/state/saos/bassboost")
 QUEUE = os.path.expanduser("~/.local/state/saos/yt-queue.json")
+VERLAUF = os.path.expanduser("~/.local/state/saos/yt-history.jsonl")   # Hörverlauf, eine Zeile je gezähltem Durchlauf
 LAUFZEIT = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 MARK, OK = os.path.join(LAUFZEIT, "saos-yt-mark"), os.path.join(LAUFZEIT, "saos-yt-mark.ok")
 ZIEL = os.path.join(subprocess.run(["xdg-user-dir", "MUSIC"], capture_output=True, text=True).stdout.strip() or os.path.expanduser("~/Musik"), "YT")
@@ -130,6 +133,17 @@ while True:
                 with open(QUEUE + ".tmp", "w") as f: json.dump(q, f, ensure_ascii=False)
                 os.replace(QUEUE + ".tmp", QUEUE)
         except (ValueError, OSError): pass
+        continue
+    if cmd == "log":
+        try:
+            e = json.loads(nachricht.get("text", ""))
+            start = int(e["start"])
+            zeile = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(start)), "start": start,
+                     "id": str(e.get("id", ""))[:11], "titel": str(e.get("t", ""))[:300],
+                     "kanal": str(e.get("k", ""))[:200], "len": round(float(e.get("len") or 0))}
+            os.makedirs(os.path.dirname(VERLAUF), exist_ok=True)
+            with open(VERLAUF, "a", encoding="utf-8") as f: f.write(json.dumps(zeile, ensure_ascii=False) + "\n")
+        except (ValueError, KeyError, TypeError, OSError): pass
         continue
     if cmd == "laden":
         key = str(nachricht.get("text", ""))
