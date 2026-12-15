@@ -8,13 +8,18 @@ exec 9>"${XDG_RUNTIME_DIR:-/tmp}/saos-bg.lock"
 flock 9
 DIR="$HOME/Bilder/saos"
 mkdir -p "$DIR"
-[ -f "$DIR/tile.png" ] || magick -size 48x48 xc:'#0b0b0d' -fill '#2a2a30' \
-  -draw 'line 0,0 47,0' -draw 'line 0,0 0,47' "$DIR/tile.png"
+# Rasterlinien als Maske; die Linien bekommen den SAOS-Verlauf (rot -> pink -> lila -> blau, links -> rechts)
+STAERKE=0.45   # Helligkeit der Linien (1 = volle Verlaufsfarbe)
+[ -f "$DIR/maske.png" ] || magick -size 48x48 xc:black -fill white \
+  -draw 'line 0,0 47,0' -draw 'line 0,0 0,47' "$DIR/maske.png"
 
 args=()
 while read -r name w h; do
-  bild="$DIR/grid-${w}x${h}.png"
-  [ -f "$bild" ] || magick -size "${w}x${h}" tile:"$DIR/tile.png" "$bild"
+  bild="$DIR/verlauf-${STAERKE}-${w}x${h}.png"
+  [ -f "$bild" ] || magick -size "${w}x${h}" xc:'#0b0b0d' \
+    \( -size 1x1 xc:'#ff3c50' xc:'#ff5fa2' xc:'#a05aff' xc:'#4d8dff' +append -filter Triangle -resize "${w}x${h}!" \
+       -evaluate multiply "$STAERKE" \) \
+    \( -size "${w}x${h}" tile:"$DIR/maske.png" \) -composite "$bild"
   args+=(-o "$name" -i "$bild" -m stretch -c 0b0b0d)
 done < <(hyprctl monitors -j | jq -r '.[] | select(.disabled | not) | "\(.name) \(.width) \(.height)"')
 

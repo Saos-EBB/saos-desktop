@@ -20,9 +20,12 @@ method = noncurses
 [color]
 ; background bleibt "default" → transparent über kitty background_opacity=0
 gradient = 1
-gradient_count = 2
+; SAOS-Verlauf von unten nach oben: blau -> lila -> pink -> rot
+gradient_count = 4
 gradient_color_1 = '#4d8dff'
-gradient_color_2 = '#ff5fa2'
+gradient_color_2 = '#a05aff'
+gradient_color_3 = '#ff5fa2'
+gradient_color_4 = '#ff3c50'
 
 [smoothing]
 noise_reduction = 77
