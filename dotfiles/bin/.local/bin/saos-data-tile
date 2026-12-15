@@ -16,6 +16,8 @@
 #
 # Tasten: ↑↓/jk/1-9 wählen, p Pause (SIGSTOP), w Weiter (SIGCONT), Leertaste Pause/Weiter,
 #         x zweimal Kill (SIGTERM, nach 3 s SIGKILL), q/Esc zu. Nur Prozesse des eigenen Users.
+#         Geräte sind mit ↑↓ ebenfalls wählbar: m ein-/aushängen (udisksctl, alle Partitionen),
+#         Enter/o in mc öffnen (hängt vorher ein; mc läuft in der Kachel, nach F10 zurück).
 # Test/Fehlersuche: `saos-data-tile --einmal` druckt einen Stand (2 Messungen, 1 s Abstand).
 # `saos-data-tile --kurz`: eine Zeile für die Auswahl in saos-sammel-tile (ohne Raten, schnell).
 # SAOS_DATA_EXTERN=/pfad[:/pfad2] behandelt diese Pfade zusätzlich wie externe Geräte (zum Testen).
@@ -23,6 +25,7 @@ import os
 import re
 import select
 import signal
+import subprocess
 import sys
 import termios
 import time
@@ -110,8 +113,8 @@ class Geraete:
             modell = (lesen(basis + "/device/vendor").strip() + " " + lesen(basis + "/device/model").strip()).strip()
             if name.startswith("mmcblk"):
                 modell = "SD-Karte"
-            self.disks[name] = {"label": modell or name, "mounts": []}
-            teile = [name] + [t for t in os.listdir(basis) if t.startswith(name)]
+            teile = [name] + sorted(t for t in os.listdir(basis) if t.startswith(name))
+            self.disks[name] = {"label": modell or name, "mounts": [], "teile": teile[1:] or [name]}
             for t in teile:
                 self.name_zu[t] = name
                 tb = basis if t == name else basis + "/" + t
@@ -477,7 +480,8 @@ class Messung:
             if alt:
                 dt = max(jetzt - alt[0], 0.05)
                 rr, rw = max(r - alt[1], 0) / dt, max(w - alt[2], 0) / dt
-            geraete.append({"name": name, "label": d["label"], "mounts": d["mounts"], "lesen": rr, "schreiben": rw})
+            geraete.append({"name": name, "label": d["label"], "mounts": d["mounts"], "teile": d["teile"],
+                            "lesen": rr, "schreiben": rw})
         self.alt_disk = disk_neu
         mem = dict((z.split(":")[0], int(z.split()[1]) * 1024) for z in lesen("/proc/meminfo").splitlines() if z.split())
         puffer = mem.get("Dirty", 0) + mem.get("Writeback", 0)
@@ -527,6 +531,60 @@ class Messung:
                     except OSError:
                         pass
                 del self.kills[key]
+
+
+# ---------- Geräte einhängen / mc ----------
+def einhaengen(g):
+    """Alle Partitionen des Geräts per udisksctl einhängen. → (mountpunkte, fehlertext)"""
+    fehler = ""
+    for t in g["teile"]:
+        try:
+            r = subprocess.run(["udisksctl", "mount", "--no-user-interaction", "-b", "/dev/" + t],
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            fehler = str(e)
+            continue
+        txt = (r.stdout + r.stderr).strip()
+        if r.returncode != 0 and "AlreadyMounted" not in txt and "not a mountable" not in txt.lower() \
+                and not fehler:
+            fehler = f"{t}: " + (txt.splitlines()[-1] if txt else f"fehler {r.returncode}")
+    mounts = Geraete().disks.get(g["name"], {}).get("mounts", [])
+    return mounts, ("" if mounts else (fehler or "nichts einhängbar"))
+
+
+def aushaengen(g):
+    """Alle Partitionen des Geräts aushängen. → fehlertext (leer = alles ausgehängt)"""
+    fehler = ""
+    for t in g["teile"]:
+        try:
+            r = subprocess.run(["udisksctl", "unmount", "--no-user-interaction", "-b", "/dev/" + t],
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            fehler = fehler or str(e)
+            continue
+        txt = (r.stdout + r.stderr).strip()
+        if r.returncode != 0 and "NotMounted" not in txt and "not a mountable" not in txt.lower() \
+                and not fehler:
+            fehler = f"{t}: " + ("wird noch benutzt" if "busy" in txt.lower() or "DeviceBusy" in txt
+                                 else (txt.splitlines()[-1] if txt else f"fehler {r.returncode}"))
+    if not fehler and Geraete().disks.get(g["name"], {}).get("mounts"):
+        fehler = "nicht alles ausgehängt"
+    return fehler
+
+
+def mc_starten(mounts, zurueck):
+    """mc im eigenen Terminal; danach Kachel-Modus wiederherstellen (zurueck())."""
+    fd = sys.stdin.fileno()
+    alt_winch = signal.signal(signal.SIGWINCH, signal.SIG_DFL)  # nicht über mc zeichnen
+    sys.stdout.write("\x1b[?25h\x1b[H\x1b[J"); sys.stdout.flush()
+    try:
+        subprocess.run(["mc"] + mounts[:2])
+    except OSError:
+        pass
+    finally:
+        signal.signal(signal.SIGWINCH, alt_winch)
+        zurueck()
+        termios.tcflush(fd, termios.TCIFLUSH)
 
 
 # ---------- Anzeige ----------
@@ -628,7 +686,7 @@ def job_zeilen(i, j, w, gewaehlt):
     return [z1, z2 + " " * max(0, pad2) + AUS]
 
 
-def bild(jobs, geraete, puffer, wahl, w, h, hinweis):
+def bild(jobs, geraete, puffer, wahl, w, h, hinweis, g_wahl=None):
     downs = [j for j in jobs if j["art"] != "extern"]
     exts = [j for j in jobs if j["art"] == "extern"]
     aktiv = sum(1 for j in jobs if not j["pausiert"] and not j.get("steht"))
@@ -639,12 +697,17 @@ def bild(jobs, geraete, puffer, wahl, w, h, hinweis):
     if not geraete:
         unten.append(GRAU + "kein externes Gerät" + AUS)
     for g in geraete:
-        wo = g["mounts"][0] if g["mounts"] else "nicht eingehängt"
+        wo = "  ".join(g["mounts"]) if g["mounts"] else "nicht eingehängt"
         rate = f"lesen {rate_txt(g['lesen'])}  schreiben {rate_txt(g['schreiben'])}"
         links = kuerzen(f"{g['name']}  {g['label']}", max(8, w - breite(rate) - 2))
+        an = g["name"] == g_wahl
+        hg = FLAECHE if an else ""
+        namef = FETT + LILA if an else TEXT
         aktivf = TEXT if (g["lesen"] or 0) + (g["schreiben"] or 0) > 0 else GRAU
-        unten.append(TEXT + links + " " * max(2, w - breite(links) - breite(rate)) + aktivf + rate + AUS)
-        unten.append(GRAU + "  " + kuerzen(wo, w - 2) + AUS)
+        unten.append(hg + namef + links + AUS + hg + " " * max(2, w - breite(links) - breite(rate))
+                     + aktivf + rate + AUS)
+        z2 = "  " + kuerzen(wo, w - 2)
+        unten.append(hg + GRAU + z2 + " " * max(0, w - breite(z2)) + AUS)
     if any(g["mounts"] for g in geraete) and puffer > 1e6:
         unten.append(GRAU + kuerzen(f"puffer  {menge(puffer)} noch nicht geschrieben (gesamt)", w) + AUS)
 
@@ -679,7 +742,11 @@ def bild(jobs, geraete, puffer, wahl, w, h, hinweis):
     return "\x1b[H" + "\x1b[K\n".join(z) + "\x1b[K\x1b[J"
 
 
-def standard_hinweis(job):
+def standard_hinweis(job, geraet=None):
+    if geraet is not None:
+        if geraet["mounts"]:
+            return GRAU + "[↑↓] wählen [m] aushängen [enter] mc [q] zu" + AUS
+        return GRAU + "[↑↓] wählen [m] einhängen [enter] einhängen+mc [q] zu" + AUS
     if job is None:
         return GRAU + "[q] zu" + AUS
     if job["art"] == "browser":
@@ -724,22 +791,36 @@ def main():
     meldung, meldung_bis = "", 0.0
     kill_frage = None  # (key, bis)
 
+    def alle_keys():
+        return [j["key"] for j in stand["jobs"]] + [("geraet", g["name"]) for g in stand["geraete"]]
+
+    def geraet_von(key):
+        if key and key[0] == "geraet":
+            return next((g for g in stand["geraete"] if g["name"] == key[1]), None)
+        return None
+
     def zeichnen(*_):
         jobs = stand["jobs"]
-        wahl = next((i for i, j in enumerate(jobs) if j["key"] == wahl_key), 0 if jobs else -1)
+        geraet = geraet_von(wahl_key)
+        wahl = next((i for i, j in enumerate(jobs) if j["key"] == wahl_key), -1)
         job = jobs[wahl] if wahl >= 0 else None
         if kill_frage and job and kill_frage[0] == job["key"] and time.monotonic() < kill_frage[1]:
             hinweis = FETT + LILA + f"[x] nochmal = {job['name']} ({job['pid']}) beenden" + AUS
         elif meldung and time.monotonic() < meldung_bis:
             hinweis = TEXT + meldung + AUS
         else:
-            hinweis = standard_hinweis(job)
+            hinweis = standard_hinweis(job, geraet)
         try:
             w, h = os.get_terminal_size()
         except OSError:
             w, h = 60, 30
-        out.write(bild(jobs, stand["geraete"], stand["puffer"], wahl, w, h, hinweis))
+        out.write(bild(jobs, stand["geraete"], stand["puffer"], wahl, w, h, hinweis,
+                       geraet["name"] if geraet else None))
         out.flush()
+
+    def kachel_modus():
+        termios.tcsetattr(fd, termios.TCSADRAIN, neu)
+        out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
 
     signal.signal(signal.SIGWINCH, zeichnen)
     try:
@@ -748,8 +829,8 @@ def main():
             jetzt = time.monotonic()
             if jetzt >= naechster:
                 stand["jobs"], stand["geraete"], stand["puffer"] = m.scan()
-                if wahl_key not in [j["key"] for j in stand["jobs"]]:
-                    wahl_key = stand["jobs"][0]["key"] if stand["jobs"] else None
+                if wahl_key not in alle_keys():
+                    wahl_key = (alle_keys() or [None])[0]
                 naechster = jetzt + 1.0
                 zeichnen()
             r, _, _ = select.select([fd], [], [], max(0.0, naechster - time.monotonic()))
@@ -762,19 +843,38 @@ def main():
                     return
                 daten += os.read(fd, 64)
             jobs = stand["jobs"]
-            keys = [j["key"] for j in jobs]
+            keys = alle_keys()
             wahl = keys.index(wahl_key) if wahl_key in keys else -1
-            job = jobs[wahl] if wahl >= 0 else None
+            job = next((j for j in jobs if j["key"] == wahl_key), None)
+            geraet = geraet_von(wahl_key)
             if daten in (b"q", b"Q"):
                 return
-            if daten in (b"\x1b[A", b"\x1bOA", b"k") and jobs:
+            if daten in (b"\x1b[A", b"\x1bOA", b"k") and keys:
                 wahl_key = keys[(wahl - 1) % len(keys)]
-            elif daten in (b"\x1b[B", b"\x1bOB", b"j") and jobs:
+            elif daten in (b"\x1b[B", b"\x1bOB", b"j") and keys:
                 wahl_key = keys[(wahl + 1) % len(keys)]
             elif daten[:1].isdigit() and daten[:1] != b"0":
                 n = int(daten[:1]) - 1
-                if n < len(keys):
-                    wahl_key = keys[n]
+                if n < len(jobs):
+                    wahl_key = jobs[n]["key"]
+            elif geraet and daten in (b"m", b"o", b"\r", b"\n"):
+                mounts = geraet["mounts"]
+                if mounts and daten == b"m":
+                    meldung, meldung_bis = f"hänge {geraet['label']} aus …", time.monotonic() + 30
+                    zeichnen()
+                    fehler = aushaengen(geraet)
+                    meldung = fehler or f"{geraet['label']} ausgehängt"
+                    meldung_bis = time.monotonic() + (4 if fehler else 2)
+                elif not mounts:
+                    meldung, meldung_bis = f"hänge {geraet['label']} ein …", time.monotonic() + 30
+                    zeichnen()
+                    mounts, fehler = einhaengen(geraet)
+                    meldung = fehler or f"eingehängt: {'  '.join(mounts)}"
+                    meldung_bis = time.monotonic() + (4 if fehler else 2)
+                if mounts and daten != b"m":
+                    mc_starten(mounts, kachel_modus)
+                    meldung = ""
+                naechster = 0.0
             elif job and daten in (b"p", b"w", b" ", b"x"):
                 if not job["signal"]:
                     meldung, meldung_bis = standard_hinweis(job).replace(GRAU, "").replace(AUS, ""), time.monotonic() + 2
