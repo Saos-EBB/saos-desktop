@@ -9,6 +9,7 @@
 (require 'saos-files)  ; Dired, Backups
 (require 'saos-dev)    ; LSP, Tree-sitter, Completion
 (require 'saos-web)    ; Dev-Server, Browser, HTML/CSS
+(require 'saos-format) ; Formatieren beim Speichern + Strg+Shift+L
 (require 'saos-fim)    ; C-': lokales Autocomplete (Qwen2.5-Coder, llama-server :8012)
 (require 'saos-keys)   ; meine Belegung (zuletzt, überschreibt alles)
 ;;; init.el ends here

@@ -35,6 +35,8 @@ Esc | Dateimanager schließen
 Strg+Shift+F / Strg+! | im Projekt suchen
 Strg+4 / Strg+$ | zur Definition / zurück
 Strg+5 | Quick-Fix
+Strg+Shift+L | formatieren (läuft auch beim Speichern)
+Strg+Shift+T | Name überall umbenennen (Variable, Funktion, Klasse)
 Strg+' | KI-Autocomplete an/aus (Tab übernimmt)
 Strg+6 / Strg+^ | Dev-Server starten / stoppen
 Strg+7 | localhost:3000 im Browser

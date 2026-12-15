@@ -147,6 +147,8 @@
     "C-3" #'dired-jump                  ; Dateimanager hier
     "C-4" #'xref-find-definitions       ; zur Definition
     "C-5" #'eglot-code-actions          ; Quick-Fix / Refactor
+    "C-S-l" #'saos-format               ; formatieren (passiert auch beim Speichern)
+    "C-S-t" #'eglot-rename              ; Name überall im Projekt umbenennen (Strg+T = Text ersetzen)
     ;; Shift-Leiste: Gegenstücke
     "C-!" #'project-find-regexp         ; im Projekt suchen
     "C-$" #'xref-go-back                ; zurück von Definition

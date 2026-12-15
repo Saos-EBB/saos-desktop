@@ -23,10 +23,30 @@ emacs --batch -Q --eval '
 # Node LTS + Sprachserver über mise (bootstrap.sh hat sie installiert)
 MISE="$HOME/.local/bin/mise"
 "$MISE" exec -- node -v >/dev/null 2>&1 || "$MISE" use -g node@lts
-for p in typescript typescript-language-server vscode-langservers-extracted; do
+for p in typescript typescript-language-server vscode-langservers-extracted \
+         basedpyright prettier sql-formatter; do
   "$MISE" exec -- npm ls -g --depth=0 "$p" >/dev/null 2>&1 || "$MISE" exec -- npm i -g "$p"
 done
 ok "Node $("$MISE" exec -- node -v), Sprachserver da"
+
+# Emacs: Java-Formatter (mise), jdtls + sqls (keine Pakete in dnf/mise -> Download)
+"$MISE" which google-java-format >/dev/null 2>&1 || "$MISE" use -g google-java-format@latest
+if [ ! -x "$HOME/.local/opt/jdtls/bin/jdtls" ]; then
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/jdtls.tar.gz" https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz
+  mkdir -p "$HOME/.local/opt/jdtls" && tar -xzf "$tmp/jdtls.tar.gz" -C "$HOME/.local/opt/jdtls"
+  rm -r "$tmp"
+fi
+ln -sfn "$HOME/.local/opt/jdtls/bin/jdtls" "$HOME/.local/bin/jdtls"
+if [ ! -x "$HOME/.local/bin/sqls" ]; then
+  tmp=$(mktemp -d)
+  url=$(curl -fsSL https://api.github.com/repos/sqls-server/sqls/releases/latest \
+        | grep -o 'https://[^"]*sqls-linux[^"]*\.zip' | head -1)
+  curl -fsSL -o "$tmp/sqls.zip" "$url" && unzip -q "$tmp/sqls.zip" -d "$tmp"
+  install -m 755 "$(find "$tmp" -type f -name sqls | head -1)" "$HOME/.local/bin/sqls"
+  rm -r "$tmp"
+fi
+ok "Emacs-Sprachserver: jdtls, sqls, basedpyright; Formatter: prettier, sql-formatter, google-java-format"
 
 # agent-tile (Super+A) und local-tile (Meta+Q): Electron-Apps einmalig bauen.
 # npm führt Installations-Skripte nicht mehr ungefragt aus → Electron-Download von Hand,

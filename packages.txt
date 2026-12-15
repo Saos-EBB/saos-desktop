@@ -78,6 +78,9 @@ google-noto-sans-cjk-fonts     # fedora [PRÜFEN: Name] | Kanji-Regen
 git                       # fedora
 curl                      # fedora | Downloads in bootstrap.sh/Skripten
 tmux                      # fedora | agent-tile/local-tile: Sessions laufen in tmux (überleben App-Neustart)
+clang-tools-extra         # fedora | clangd (C/C++-LSP) + clang-format für Emacs
+java-25-openjdk-devel     # fedora | JDK 25 LTS: Java + startet jdtls (Saos, 15.12.2026)
+ruff                      # fedora | Python Linter/Formatter für Emacs
 gcc-c++                   # fedora | node-pty für Electron bauen (agent-tile/local-tile: npm run rebuild)
 openssl3-libs             # fedora | libssl.so.3 für das llama.cpp-Vulkan-Release (Ubuntu-Build; F45 hat sonst nur OpenSSL 4)
 openssh-clients           # fedora | GitHub per SSH

@@ -4,7 +4,8 @@ source "$(dirname "$0")/../lib/common.sh"
 need_root
 
 info "05 – Pakete"
-require_pkgs podman podman-compose brave-browser emacs git openssh-clients gnupg2 gh
+require_pkgs podman podman-compose brave-browser emacs git openssh-clients gnupg2 gh \
+  clang-tools-extra java-25-openjdk-devel ruff   # Emacs: C/C++, Java, Python
 
 info "05 – Brave-Policies (gelten für alle User)"
 install -d -m 755 /etc/brave/policies/managed
