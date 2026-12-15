@@ -272,7 +272,8 @@ for _, a in ipairs(apps) do
     hl.bind(mod .. " + SHIFT + " .. a.key,     hl.dsp.exec_cmd(a.cmd))
 end
 
--- Meta+W: nächste Hintergrund-Animation (rain ×5, tetris, clock), Meta+Shift+W: aus (nur Visualizer)
+-- Meta+W: Regen (zufälliger Satz) <-> Uhr, setzt Dichte zurück; Meta+Alt+W: mehr Regen (max 5×);
+-- Meta+Shift+W: aus (nur Visualizer)
 hl.bind(mod .. " + W",           hl.dsp.exec_cmd(bin .. "saos-anim next"))
 hl.bind(mod .. " + SHIFT + W",   hl.dsp.exec_cmd(bin .. "saos-anim off"))
 -- Meta+Space bleibt frei (kein Launcher). Podman-Übersicht liegt im Ring (Meta+Shift+Space).
@@ -289,6 +290,7 @@ end)
 hl.bind(mod .. " + SHIFT + T",   hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-timer"))
 hl.bind(mod .. " + ssharp",      hl.dsp.exec_cmd("kitty --class saos-todo -e " .. os.getenv("HOME") .. "/.local/bin/todo.py"))  -- Meta+ß: Todos
 hl.bind(mod .. " + Escape",      hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-lock"))   -- Meta+Esc: sperren
+hl.bind(mod .. " + ALT + W",     hl.dsp.exec_cmd(bin .. "saos-anim mehr"))
 -- Meta+Entf: Bildschirm aus/an. Solange er aus ist, sind Tastatur (Submap mit catchall) und
 -- Zeigegeräte gesperrt, nur Meta+Entf geht. Global: hypridle ruft bildschirm_an() nach dem Standby.
 local function zeiger(an)
