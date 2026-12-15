@@ -2,7 +2,7 @@ import Quickshell
 import Quickshell.Hyprland
 import QtQuick
 
-// Leiste oben, eine je Monitor. Nur Text, keine Icons. Schrift Mexican Pride, normal pink, aktiv blau.
+// Leiste oben, eine je Monitor. Nur Text, keine Icons. Schrift Mexican Pride im SAOS-Verlauf, Timer neongrün.
 // Links: Arbeitsflächen · Mitte: Uhr · Rechts: TIMER VOL BT NET BAT
 // Klick auf VOL/BT/NET/BAT = Einzelkachel, Rechtsklick = Auswahlkachel SYSTEM (auch Meta+#).
 PanelWindow {
@@ -19,7 +19,13 @@ PanelWindow {
     Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width; height: 1
-        color: Farben.linie
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0;  color: Farben.verlauf[0] }
+            GradientStop { position: 0.33; color: Farben.verlauf[1] }
+            GradientStop { position: 0.66; color: Farben.verlauf[2] }
+            GradientStop { position: 1.0;  color: Farben.verlauf[3] }
+        }
     }
 
     // --- Arbeitsflächen dieses Monitors (ohne Special-Workspaces)
@@ -42,8 +48,8 @@ PanelWindow {
     SystemClock { id: uhr; precision: SystemClock.Minutes }
     Text {
         anchors.centerIn: parent
-        text: Qt.formatDateTime(uhr.date, "HH:mm")
-        color: Farben.akzent2
+        textFormat: Text.RichText
+        text: Farben.verlaufHtml(Qt.formatDateTime(uhr.date, "HH:mm"))
         // fest "Mexican Pride" wie im alten System (Saos 05.12.2026: in der Leiste keine wechselnden Schriften)
         font.family: Farben.leistenSchrift
         font.pixelSize: 22
@@ -87,7 +93,7 @@ PanelWindow {
             height: parent.height
             visible: Status.hatAkku
             text: "BAT " + Status.akkuLeiste + (Status.laedt ? "+" : "")   // relativ zur Ladegrenze
-            hervor: !Status.laedt && Status.akkuProzent <= 20   // Warnung: hell (text), fällt neben pink/blau auf
+            hervor: !Status.laedt && Status.akkuProzent <= 20   // Warnung: hell (text), fällt neben dem Verlauf auf
             onLinks: Status.kachel("bat")
             onRechts: leiste.sammel()
         }

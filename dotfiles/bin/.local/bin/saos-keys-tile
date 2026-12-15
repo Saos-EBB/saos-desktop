@@ -47,8 +47,8 @@ zeile_eintrag() {
   name="$((i + 1))  ${NAMEN[$i]}"
   st="$(info "$i") Shortcuts"
   rest=$(( w - 2 - ${#name} - ${#st} ))
-  if [ "$i" -eq "$wahl" ]; then hg=$FLAECHE; name="$FETT$LILA$name"; else name="$TEXT$name"; fi
-  printf '%s│%s %s%s%*s%s%s %s│%s\n' "$TINTE" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS$TINTE" "$AUS"
+  if [ "$i" -eq "$wahl" ]; then hg=$FLAECHE; name="$FETT$(verlauf "$name")$FETT"; else name="$TEXT$name"; fi
+  printf '%s│%s %s%s%*s%s%s %s%s│%s\n' "$(vfarbe 0)" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS" "$(vfarbe 1000)" "$AUS"
 }
 
 anzeigen() {
@@ -60,11 +60,11 @@ anzeigen() {
   strich=$(printf '─%.0s' $(seq 1 "$w"))
   {
     BREITE=$(( w + 2 )) kopf "KEYS" "$(( wahl + 1 ))/${#NAMEN[@]}"
-    printf '%s┌%s┐%s\n' "$TINTE" "$( (( oben_ab > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")" "$AUS"
+    verlauf "┌$( (( oben_ab > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")┐"; echo
     for (( i = oben_ab; i < ende; i++ )); do
       zeile_eintrag "$i" "$w"
-      if (( i < ende - 1 )); then printf '%s├%s┤%s\n' "$TINTE" "$strich" "$AUS"
-      else printf '%s└%s┘%s\n' "$TINTE" "$( (( ende < ${#NAMEN[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")" "$AUS"; fi
+      if (( i < ende - 1 )); then verlauf "├$strich┤"; echo
+      else verlauf "└$( (( ende < ${#NAMEN[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")┘"; echo; fi
     done
     printf '%s%s%s' "$GRAU" "[1-${#NAMEN[@]}/enter] öffnen [↑↓] wählen [q] zu" "$AUS"
   } | zeichnen
@@ -96,7 +96,7 @@ zettel_bauen() {
     if [ -n "$f" ]; then lk="${k,,} ${t,,} ${sek,,}"; [[ $lk == *"$f"* ]] || continue; fi
     if [ -n "$abschnitt" ]; then
       (( ${#Z[@]} > 0 )) && Z+=("")
-      Z+=("$FETT$LILA${abschnitt^^}$AUS")
+      Z+=("$FETT$(verlauf "${abschnitt^^}")")
       abschnitt=""
     fi
     (( ${#k} > kw )) && k="${k:0:$(( kw - 1 ))}…"
@@ -117,17 +117,17 @@ zettel_zeigen() {   # zettel_zeigen <index>
   rechts=$(grep -c '|' "${DATEIEN[$1]}"); [ -n "$filter" ] && rechts="/$filter"
   {
     BREITE=$w kopf "KEYS · ${NAMEN[$1]}" "$rechts"
-    printf '%s%s%s\n' "$TINTE" "$( (( pos > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")" "$AUS"
+    verlauf "$( (( pos > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")"; echo
     for (( i = pos; i < ende; i++ )); do printf '%s\e[K\n' "${Z[$i]}"; done
     for (( i = ende - pos; i < n; i++ )); do printf '\e[K\n'; done
-    printf '%s%s%s\n' "$TINTE" "$( (( ende < ${#Z[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")" "$AUS"
+    verlauf "$( (( ende < ${#Z[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")"; echo
     printf '%s%s%s' "$GRAU" "[↑↓/rad] scrollen [/] filtern [q/←] zurück" "$AUS"
   } | zeichnen
 }
 
 filter_eingeben() {
   local h; h=$(tput lines)
-  printf '\e[%d;1H\e[2K%s/%s' "$h" "$LILA" "$AUS"
+  printf '\e[%d;1H\e[2K%s/%s' "$h" "$(vfarbe 500)" "$AUS"
   printf '\e[?25h'; stty echo 2>/dev/null
   IFS= read -r -e filter || filter=""
   stty -echo 2>/dev/null; printf '\e[?25l'

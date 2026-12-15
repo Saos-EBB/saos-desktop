@@ -33,7 +33,8 @@ anzeigen() {
       [ -n "$ssid" ] || continue
       i=$((i + 1))
       local farbe=$GRAU; [ "$use" = "*" ] && farbe=$LILA
-      printf '%s%s %s%-22.22s %s %s%3s%%  %s%s\n' "$GRAU" "$i" "$farbe" "$ssid" "$(balken "$sig" 10)" "$GRAU" "$sig" "${sec%% *}" "$AUS"
+      local zn; zn=$(printf '%-22.22s' "$ssid"); [ "$use" = "*" ] && zn=$(verlauf "$zn")
+      printf '%s%s %s%s %s %s%3s%%  %s%s\n' "$GRAU" "$i" "$farbe" "$zn" "$(balken "$sig" 10)" "$GRAU" "$sig" "${sec%% *}" "$AUS"
     done <<< "$liste"
     (( i == 0 )) && printf '%skeine Netze%s\n' "$GRAU" "$AUS"
     fuss "$hinweis"
@@ -43,7 +44,7 @@ anzeigen() {
 verbinden() {
   local ssid=$1
   printf '\e[?25h'; stty echo 2>/dev/null; clear
-  printf '%sverbinde mit %s%s …\n\n' "$LILA" "$ssid" "$AUS"
+  printf '%s …\n\n' "$(verlauf "verbinde mit $ssid")"
   # Bekanntes Profil zuerst, sonst neu (fragt bei Bedarf nach dem Passwort)
   if ! nmcli con up id "$ssid" 2>/dev/null; then
     nmcli --ask dev wifi connect "$ssid" || { printf '\n%s[taste]%s' "$GRAU" "$AUS"; read -rsn1; }

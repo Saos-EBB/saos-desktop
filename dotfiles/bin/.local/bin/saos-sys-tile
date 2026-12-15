@@ -7,18 +7,73 @@ import os, sys, time, select, termios, tty, shutil, socket, platform
 import psutil
 
 def rgb(r, g, b): return f"\x1b[38;2;{r};{g};{b}m"
-LILA, TEXT, GRAU, TINTE = rgb(77, 141, 255), rgb(230, 230, 234), rgb(138, 138, 148), rgb(42, 42, 48)
+LILA, TEXT, GRAU, TINTE = rgb(160, 90, 255), rgb(230, 230, 234), rgb(138, 138, 148), rgb(42, 42, 48)
 FETT, AUS = "\x1b[1m", "\x1b[0m"
+ROT, BLAU, PINK, VIOLETT = (255, 60, 80), (77, 141, 255), (255, 95, 162), (160, 90, 255)
+FARBEN = [ROT, BLAU, PINK, VIOLETT]
 
-LOGO = [  # S für SAOS
-    " ▄█████████▄ ",
-    " ███▀▀▀▀▀▀▀▀ ",
-    " ███         ",
-    " ▀█████████▄ ",
-    "         ███ ",
-    " ▄▄▄▄▄▄▄▄███ ",
-    " ▀█████████▀ ",
-]
+def misch(c0, c1, t): return tuple(round(a + (b - a) * t) for a, b in zip(c0, c1))
+
+def stufen(t, stops):  # t 0..1 über mehrere Farben
+    t = max(0.0, min(1.0, t)) * (len(stops) - 1)
+    i = min(int(t), len(stops) - 2)
+    return misch(stops[i], stops[i + 1], t - i)
+
+def verlauf(text, stops, von=0.0, bis=1.0):  # jedes Zeichen eigene Farbe
+    n = max(1, len(text) - 1)
+    return "".join(rgb(*stufen(von + (bis - von) * i / n, stops)) + ch for i, ch in enumerate(text))
+
+import random as _r
+RAHMEN = _r.sample(FARBEN, 3)          # Rahmenverlauf, pro Start zufällig
+AKZENT = _r.sample(FARBEN, 2)          # Beschriftungen
+BALKEN = [BLAU, VIOLETT, PINK, ROT]    # Auslastung: kalt -> heiß
+
+import math, random
+
+def pentagramm(zeilen=9):
+    # Pentakel (auf dem Kopf) in Braille-Punkten: 2x4 Pixel pro Zelle, dadurch feine Linien.
+    # Jede der 5 Linien und der Kreis verlaufen von einer zufälligen Farbe zu einer anderen.
+    h = zeilen * 4; w = h
+    cx, cy, rad = (w - 1) / 2, (h - 1) / 2, (h - 1) / 2
+    px = {}
+    def setze(x, y, farbe):
+        x, y = round(x), round(y)
+        if 0 <= x < w and 0 <= y < h: px[(x, y)] = farbe
+    # Kreis: Verlauf hin und zurück, damit die Naht nicht auffällt
+    k0, k1 = random.sample(FARBEN, 2)
+    for k in range(720):
+        t = k / 720
+        setze(cx + rad * math.cos(2 * math.pi * t), cy + rad * math.sin(2 * math.pi * t),
+              misch(k0, k1, 1 - abs(1 - 2 * t)))
+    # Stern, Spitze nach unten (auf dem Kopf)
+    r2 = rad - 1
+    ecken = [(cx + r2 * math.sin(math.radians(i * 144)), cy + r2 * math.cos(math.radians(i * 144)))
+             for i in range(5)]
+    for i in range(5):
+        (x0, y0), (x1, y1) = ecken[i], ecken[(i + 1) % 5]
+        c0, c1 = random.sample(FARBEN, 2)
+        n = int(max(abs(x1 - x0), abs(y1 - y0)) * 3) + 1
+        for k in range(n + 1):
+            t = k / n
+            setze(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, misch(c0, c1, t))
+    BIT = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]]
+    out = []
+    for r in range(zeilen):
+        z = ""
+        for c in range(w // 2):
+            bits, cols = 0, []
+            for dy in range(4):
+                for dx in range(2):
+                    f = px.get((2 * c + dx, 4 * r + dy))
+                    if f: bits |= BIT[dy][dx]; cols.append(f)
+            if bits:
+                m = tuple(sum(f[i] for f in cols) // len(cols) for i in range(3))
+                z += rgb(*m) + chr(0x2800 + bits)
+            else: z += " "
+        out.append(z + AUS)
+    return out
+
+LOGO, LOGO_W = pentagramm(), 18
 
 def sichtbar(s):  # Länge ohne Escape-Sequenzen
     n, esc = 0, False
@@ -31,11 +86,12 @@ def sichtbar(s):  # Länge ohne Escape-Sequenzen
 def pad(s, w): return s + " " * max(0, w - sichtbar(s))
 
 def farbe(p):
-    return LILA if p < 85 else FETT + TEXT  # nur eine Akzentfarbe; heiß = hell
+    return rgb(*stufen(p / 100, BALKEN))
 
 def balken(p, w):
     n = max(0, min(w, round(p * w / 100)))
-    return farbe(p) + "■" * n + TINTE + "■" * (w - n) + AUS
+    voll = "".join(rgb(*stufen(i / max(1, w - 1), BALKEN)) + "■" for i in range(n))
+    return voll + TINTE + "■" * (w - n) + AUS
 
 def groesse(b):
     for e in ("B", "K", "M", "G", "T"):
@@ -45,14 +101,16 @@ def groesse(b):
 
 def kasten(titel, zeilen, w, info=""):
     innen = w - 2
-    kopf = f"{TINTE}┌─{AUS}{FETT}{LILA}{titel}{AUS}{TINTE}"
-    rest = innen - 1 - sichtbar(titel) - (sichtbar(info) + 2 if info else 0)
-    kopf += "─" * max(0, rest)
-    if info: kopf += f"{AUS}{GRAU} {info} {TINTE}"
-    out = [kopf + f"┐{AUS}"]
+    rest = innen - 1 - len(titel) - (len(info) + 2 if info else 0)
+    oben = "┌─" + titel + "─" * max(0, rest) + (f" {info} " if info else "") + "┐"
+    t0, t1 = 2 / max(1, w - 1), (2 + len(titel)) / max(1, w - 1)
+    kopf = (verlauf(oben[:2], RAHMEN, 0, 1 / max(1, w - 1)) + FETT + verlauf(titel, RAHMEN, t0, t1) + AUS
+            + verlauf(oben[2 + len(titel):], RAHMEN, t1, 1))
+    links, rechts = rgb(*RAHMEN[0]), rgb(*RAHMEN[-1])
+    out = [kopf + AUS]
     for z in zeilen:
-        out.append(f"{TINTE}│{AUS}" + pad(z, innen) + f"{TINTE}│{AUS}")
-    out.append(f"{TINTE}└" + "─" * innen + f"┘{AUS}")
+        out.append(f"{links}│{AUS}" + pad(z, innen) + f"{rechts}│{AUS}")
+    out.append(verlauf("└" + "─" * innen + "┘", RAHMEN) + AUS)
     return out
 
 def dauer(s):
@@ -92,20 +150,19 @@ def fetch(w):
     an = time.time() - psutil.boot_time()
     vm = psutil.virtual_memory()
     infos = [
-        f"{FETT}{LILA}{USER}{TEXT}@{LILA}{HOST}{AUS}",
-        f"{TINTE}{'─' * (len(USER) + len(HOST) + 1)}{AUS}",
-        f"{LILA}os     {TEXT}{DISTRO}",
-        f"{LILA}kernel {TEXT}{KERNEL}",
-        f"{LILA}uptime {TEXT}{dauer(an)}",
-        f"{LILA}wm     {TEXT}Hyprland",
-        f"{LILA}ram    {TEXT}{groesse(vm.used)} / {groesse(vm.total)}",
+        FETT + verlauf(f"{USER}@{HOST}", AKZENT) + AUS,
+        verlauf("─" * (len(USER) + len(HOST) + 1), AKZENT) + AUS,
+        verlauf("os", AKZENT) + " " * 5 + f"{TEXT}{DISTRO}",
+        verlauf("kernel", AKZENT) + " " * 1 + f"{TEXT}{KERNEL}",
+        verlauf("uptime", AKZENT) + " " * 1 + f"{TEXT}{dauer(an)}",
+        verlauf("wm", AKZENT) + " " * 5 + f"{TEXT}Hyprland",
+        verlauf("ram", AKZENT) + " " * 4 + f"{TEXT}{groesse(vm.used)} / {groesse(vm.total)}",
     ]
     out = []
     for i in range(max(len(LOGO), len(infos))):
-        l = LOGO[i] if i < len(LOGO) else " " * len(LOGO[0])
-        out.append(f" {FETT}{LILA}{l}{AUS}  " + (infos[i] if i < len(infos) else ""))
-    out.append(" " + "".join(rgb(*c) + "███" for c in
-               [(11, 11, 13), (42, 42, 48), (138, 138, 148), (77, 141, 255), (255, 95, 162), (230, 230, 234)]) + AUS)
+        l = LOGO[i] if i < len(LOGO) else " " * LOGO_W
+        out.append(f" {l}{AUS}  " + (infos[i] if i < len(infos) else ""))
+    out.append(" " + verlauf("█" * 18, [ROT, PINK, VIOLETT, BLAU]) + AUS)
     return [z[:999] for z in out]
 
 def cpu_kasten(w, kerne):
@@ -164,7 +221,7 @@ def netz_kasten(w):
         rx = (io.bytes_recv - letzt_netz[1]) / dt; tx = (io.bytes_sent - letzt_netz[2]) / dt
     letzt_netz = (jetzt, io.bytes_recv, io.bytes_sent)
     aktiv = [n for n, s in psutil.net_if_stats().items() if s.isup and n != "lo" and not n.startswith(("docker", "podman", "cni-", "br-", "veth", "virbr"))]
-    z = [f" {LILA}↓ {TEXT}{groesse(rx) + '/s':<10}{LILA}↑ {TEXT}{groesse(tx) + '/s':<10}"
+    z = [f" {rgb(*AKZENT[0])}↓ {TEXT}{groesse(rx) + '/s':<10}{rgb(*AKZENT[1])}↑ {TEXT}{groesse(tx) + '/s':<10}"
          f"{GRAU}ges ↓{groesse(io.bytes_recv)} ↑{groesse(io.bytes_sent)}{AUS}"]
     return kasten("net", z, w, ",".join(aktiv)[:20])
 
@@ -183,7 +240,7 @@ def proc_kasten(w, n):
     for i in ps[:n]:
         c = i["cpu_percent"] / psutil.cpu_count()
         z.append(f" {GRAU}{i['pid']:>7} {TEXT}{(i['name'] or '?')[:nw]:<{nw}} "
-                 f"{farbe(c)}{c:6.1f} {LILA}{(i['memory_percent'] or 0):6.1f}{AUS}")
+                 f"{farbe(c)}{c:6.1f} {farbe(i['memory_percent'] or 0)}{(i['memory_percent'] or 0):6.1f}{AUS}")
     return kasten("proc", z, w, f"{len(ps)} · sort {sortierung}")
 
 def zeichnen():

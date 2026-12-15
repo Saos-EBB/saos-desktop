@@ -47,8 +47,8 @@ zeile_eintrag() {
   st=$(info "${NAMEN[$i]}")
   (( ${#st} > w - ${#name} - 4 )) && st="${st:0:$(( w - ${#name} - 5 ))}…"
   rest=$(( w - 2 - ${#name} - ${#st} ))
-  if [ "$i" -eq "$wahl" ]; then hg=$FLAECHE; name="$FETT$LILA$name"; else name="$TEXT$name"; fi
-  printf '%s│%s %s%s%*s%s%s %s│%s\n' "$TINTE" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS$TINTE" "$AUS"
+  if [ "$i" -eq "$wahl" ]; then hg=$FLAECHE; name="$FETT$(verlauf "$name")$FETT"; else name="$TEXT$name"; fi
+  printf '%s│%s %s%s%*s%s%s %s%s│%s\n' "$(vfarbe 0)" "$hg" "$name" "$AUS$hg" "$rest" "" "$GRAU" "$st" "$AUS" "$(vfarbe 1000)" "$AUS"
 }
 
 anzeigen() {
@@ -60,11 +60,11 @@ anzeigen() {
   strich=$(printf '─%.0s' $(seq 1 "$w"))
   {
     BREITE=$(( w + 2 )) kopf "SYSTEM" "$(( wahl + 1 ))/${#NAMEN[@]}"
-    printf '%s┌%s┐%s\n' "$TINTE" "$( (( oben_ab > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")" "$AUS"
+    verlauf "┌$( (( oben_ab > 0 )) && printf '%s' "${strich:0:$(( w - 3 ))} ▲ " || printf '%s' "$strich")┐"; echo
     for (( i = oben_ab; i < ende; i++ )); do
       zeile_eintrag "$i" "$w"
-      if (( i < ende - 1 )); then printf '%s├%s┤%s\n' "$TINTE" "$strich" "$AUS"
-      else printf '%s└%s┘%s\n' "$TINTE" "$( (( ende < ${#NAMEN[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")" "$AUS"; fi
+      if (( i < ende - 1 )); then verlauf "├$strich┤"; echo
+      else verlauf "└$( (( ende < ${#NAMEN[@]} )) && printf '%s' "${strich:0:$(( w - 3 ))} ▼ " || printf '%s' "$strich")┘"; echo; fi
     done
     printf '%s%s%s' "$GRAU" "[1-${#NAMEN[@]}/enter/klick] öffnen [↑↓] wählen [q] zu" "$AUS"
   } | zeichnen

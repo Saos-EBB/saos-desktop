@@ -201,7 +201,7 @@ hl.config({
         gaps_out    = 0,
         border_size = 1,
         col = {
-            active_border   = "rgb(4d8dff)",
+            active_border   = { colors = {"rgb(ff3c50)", "rgb(ff5fa2)", "rgb(a05aff)", "rgb(4d8dff)"}, angle = 45 },   -- SAOS-Verlauf
             inactive_border = "rgb(2a2a30)",
         },
         allow_tearing    = false,
@@ -426,7 +426,7 @@ hl.bind(mod .. " + Print",               hl.dsp.exec_cmd(bin .. "saos-rec"))    
 hl.bind(mod .. " + SHIFT + Print",       hl.dsp.exec_cmd(bin .. "saos-rec voll"))   -- Bildschirm aufnehmen an/aus
 hl.bind(mod .. " + SHIFT + R",           hl.dsp.exec_cmd(bin .. "saos-rec"))        -- Bereich aufnehmen an/aus
 hl.bind(mod .. " + ALT + R",             hl.dsp.exec_cmd(bin .. "saos-rec voll"))   -- Bildschirm aufnehmen an/aus
-hl.bind("CTRL + Print",                  hl.dsp.exec_cmd('grim -g "$(slurp -b 0b0b0d99 -c 4d8dff -w 1)" - | wl-copy'))  -- schneller Bereich → Zwischenablage
+hl.bind("CTRL + Print",                  hl.dsp.exec_cmd('grim -g "$(slurp -b 0b0b0d99 -c a05aff -w 1)" - | wl-copy'))  -- schneller Bereich → Zwischenablage
 
 hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl s 5%+"),                            { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl s 5%-"),                            { locked = true, repeating = true })

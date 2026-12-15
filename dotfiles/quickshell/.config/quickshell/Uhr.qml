@@ -27,7 +27,7 @@ Scope {
             Text {
                 anchors.centerIn: parent
                 text: Qt.formatDateTime(takt.date, "HH:mm")
-                color: Farben.akzent
+                color: "#4d8dff"   // feste Farbe, unabhängig vom Leisten-Akzent
                 font.family: uhr.schrift
                 font.pixelSize: Math.round(parent.height * 0.28)
             }

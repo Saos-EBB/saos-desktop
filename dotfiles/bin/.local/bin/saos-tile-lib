@@ -1,24 +1,45 @@
 # Gemeinsames für die Leisten-Kacheln (saos-net-tile, saos-bat-tile). Wird per source geladen.
 # Farben = SAOS-Tokens als Truecolor.
-LILA=$'\e[38;2;77;141;255m'; TEXT=$'\e[38;2;230;230;234m'; GRAU=$'\e[38;2;138;138;148m'
+# LILA = Einzelakzent lila (Theme-Mitte), sonst Verlauf (siehe unten)
+LILA=$'\e[38;2;160;90;255m'; TEXT=$'\e[38;2;230;230;234m'; GRAU=$'\e[38;2;138;138;148m'
 TINTE=$'\e[38;2;42;42;48m'; FETT=$'\e[1m'; AUS=$'\e[0m'
 BREITE=46
 
-# balken <prozent> [breite] – Füllstand aus ━, gefüllt lila, Rest grid-ink
+# SAOS-Verlauf: rot -> pink -> lila -> blau (wie Meta+S und kb-rgb saos)
+VERLAUF_STOPS=(255,60,80 255,95,162 160,90,255 77,141,255)
+# vfarbe <promille 0..1000> – setzt Textfarbe an dieser Stelle des Verlaufs
+vfarbe() {
+  local t=$1 n=$(( ${#VERLAUF_STOPS[@]} - 1 )) i f a b
+  (( t < 0 )) && t=0; (( t > 1000 )) && t=1000
+  i=$(( t * n / 1000 )); (( i >= n )) && i=$(( n - 1 ))
+  f=$(( t * n - i * 1000 ))
+  IFS=, read -r -a a <<< "${VERLAUF_STOPS[i]}"; IFS=, read -r -a b <<< "${VERLAUF_STOPS[i+1]}"
+  printf '\e[38;2;%d;%d;%dm' $(( a[0] + (b[0]-a[0]) * f / 1000 )) $(( a[1] + (b[1]-a[1]) * f / 1000 )) $(( a[2] + (b[2]-a[2]) * f / 1000 ))
+}
+# verlauf <text> [von] [bis] – jedes Zeichen eigene Farbe (von/bis in Promille, Standard 0..1000)
+verlauf() {
+  local s=$1 von=${2:-0} bis=${3:-1000} n=${#1} i
+  for (( i = 0; i < n; i++ )); do
+    vfarbe $(( von + (bis - von) * i / (n > 1 ? n - 1 : 1) )); printf '%s' "${s:i:1}"
+  done
+  printf '%s' "$AUS"
+}
+
+# balken <prozent> [breite] – Füllstand aus ━, gefüllt im Verlauf, Rest grid-ink
 balken() {
-  local p=${1:-0} b=${2:-$BREITE} n
+  local p=${1:-0} b=${2:-$BREITE} n v
   n=$(( p * b / 100 )); (( n > b )) && n=$b
-  printf '%s' "$LILA"; printf '━%.0s' $(seq 1 "$n" 2>/dev/null)
+  (( n > 0 )) && { v=$(printf '━%.0s' $(seq 1 "$n")); verlauf "$v" 0 $(( (n - 1) * 1000 / (b > 1 ? b - 1 : 1) )); }
   printf '%s' "$TINTE"; (( b - n > 0 )) && printf '━%.0s' $(seq 1 $(( b - n )))
   printf '%s' "$AUS"
 }
 # kopf <links> <rechts>
-kopf() { printf '%s%s%-*s%s%s\n' "$FETT$LILA" "$1" $(( BREITE - ${#1} - ${#2} )) "" "$TEXT$2" "$AUS"; }
+kopf() { printf '%s' "$FETT"; verlauf "$1"; printf '%-*s%s%s\n' $(( BREITE - ${#1} - ${#2} )) "" "$TEXT$2" "$AUS"; }
 # zeile <label> <wert>
 # printf zählt Bytes, nicht Zeichen – Umlaute deshalb selbst auffüllen
 zeile() { printf '%s%s%*s%s%s\n' "$GRAU" "$1" $(( 12 - ${#1} )) "" "$TEXT" "$2$AUS"; }
 fuss() { printf '\n%s%s%s' "$GRAU" "$1" "$AUS"; }
-linie() { printf '%s' "$TINTE"; printf '─%.0s' $(seq 1 "$BREITE"); printf '%s\n' "$AUS"; }
+linie() { verlauf "$(printf '─%.0s' $(seq 1 "$BREITE"))"; echo; }
 
 kachel_start() { printf '\e[?25l'; stty -echo 2>/dev/null; trap 'printf "\e[?25h"; stty echo 2>/dev/null' EXIT; }
 # Ganze Kachel ohne Flackern neu zeichnen: Inhalt von stdin

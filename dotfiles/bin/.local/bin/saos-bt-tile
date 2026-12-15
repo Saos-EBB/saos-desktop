@@ -38,7 +38,8 @@ anzeigen() {
       [ "$verb" = 1 ] && { farbe=$LILA; zustand="verbunden"; }
       [ "$gek" = 0 ] && zustand="neu"
       [ -n "$akku" ] && zustand="$zustand $akku%"
-      printf '%s%s %s%-26.26s %s%s%s\n' "$GRAU" "$i" "$farbe" "$name" "$GRAU" "$zustand" "$AUS"
+      name=$(printf '%-26.26s' "$name"); [ "$verb" = 1 ] && name=$(verlauf "$name")
+      printf '%s%s %s%s %s%s%s\n' "$GRAU" "$i" "$farbe" "$name" "$GRAU" "$zustand" "$AUS"
     done <<< "$liste"
     (( i == 0 )) && printf '%s%s%s\n' "$GRAU" "$([ "$an" = an ] && echo "keine geräte · [s] suchen" || echo "bluetooth ist aus · [p] einschalten")" "$AUS"
     fuss "$hinweis"

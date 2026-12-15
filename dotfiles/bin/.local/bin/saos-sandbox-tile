@@ -46,7 +46,7 @@ NCPU = os.cpu_count() or 1
 GB = 1024 ** 3
 
 # Farben = SAOS-Tokens (wie saos-tile-lib); grün/orange/rot nur mit Bedeutung (Status, Warnung)
-LILA = "\x1b[38;2;77;141;255m"
+LILA = "\x1b[38;2;160;90;255m"  # Einzelakzent: lila (Theme-Mitte)
 TEXT = "\x1b[38;2;230;230;234m"
 GRAU = "\x1b[38;2;138;138;148m"
 TINTE = "\x1b[38;2;42;42;48m"
@@ -55,6 +55,21 @@ ORANGE = "\x1b[38;2;255;177;77m"
 ROT = "\x1b[38;2;255;93;93m"
 FETT = "\x1b[1m"
 AUS = "\x1b[0m"
+
+# SAOS-Verlauf rot -> pink -> lila -> blau (wie saos-tile-lib / Meta+S)
+VERLAUF = [(255, 60, 80), (255, 95, 162), (160, 90, 255), (77, 141, 255)]
+
+
+def vfarbe(t):
+    t = max(0.0, min(1.0, t)) * (len(VERLAUF) - 1)
+    i = min(int(t), len(VERLAUF) - 2)
+    a, b = VERLAUF[i], VERLAUF[i + 1]
+    return "\x1b[38;2;%d;%d;%dm" % tuple(round(x + (y - x) * (t - i)) for x, y in zip(a, b))
+
+
+def verlauf(text, von=0.0, bis=1.0):
+    n = max(1, len(text) - 1)
+    return "".join(vfarbe(von + (bis - von) * i / n) + ch for i, ch in enumerate(text)) + "\x1b[0m"
 ESC_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -168,16 +183,18 @@ def zahl(x, nk=1):
 
 def balken(p, b, farbe=LILA):
     n = max(0, min(b, round(p * b / 100)))
+    if farbe == LILA:  # Standard: Verlauf über die ganze Balkenlänge
+        return verlauf("━" * n, 0, (n - 1) / max(1, b - 1)) + TINTE + "━" * (b - n) + AUS
     return farbe + "━" * n + TINTE + "━" * (b - n) + AUS
 
 
 def kopf(links, rechts, w):
-    return FETT + LILA + links + AUS + " " * max(1, w - breite(links) - breite(rechts)) + rechts + AUS
+    return FETT + verlauf(links) + " " * max(1, w - breite(links) - breite(rechts)) + rechts + AUS
 
 
 def abschnitt(titel, w, rechts=""):
     r = (" " + rechts) if rechts else ""
-    return GRAU + titel + " " + TINTE + "─" * max(1, w - breite(titel) - 1 - breite(r)) + AUS + GRAU + r + AUS
+    return GRAU + titel + " " + verlauf("─" * max(1, w - breite(titel) - 1 - breite(r))) + GRAU + r + AUS
 
 
 SPARK = "▁▂▃▄▅▆▇█"

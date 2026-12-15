@@ -57,7 +57,7 @@ anzeigen() {
       i=$((i + 1))
       nr=" "; (( i <= 9 )) && nr=$i
       farbe=$TEXT; [ "$proc" = system ] && farbe=$GRAU
-      [ "$bereich" = netz ] && bereich="$LILA$bereich" || bereich="$GRAU$bereich"
+      [ "$bereich" = netz ] && bereich="$(verlauf "$bereich")" || bereich="$GRAU$bereich"
       printf '%s%s %s%-5s %-14.14s %s%-9.9s %-7s %s%s\n' "$GRAU" "$nr" "$farbe" "$port" "$name" "$GRAU" "$proc" "$pid" "$bereich" "$AUS"
     done <<< "$liste"
     (( i == 0 )) && printf '%snichts offen%s\n' "$GRAU" "$AUS"

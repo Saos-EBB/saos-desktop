@@ -47,7 +47,7 @@ anzeigen() {
     zeile "profil" "$profil"
     zeile "helligkeit" "$hell"
     if "$WACHE" laeuft; then
-      zeile "tastatur" "${LILA}blinkt${TEXT} · akku-warnung"
+      zeile "tastatur" "$(verlauf blinkt)${TEXT} · akku-warnung"
       fuss "[w] blinken aus  [p] profil  [+/-] helligkeit  [q]"
     else
       fuss "[p] profil  [+/-] helligkeit  [q]"

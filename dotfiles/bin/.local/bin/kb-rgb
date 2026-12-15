@@ -7,6 +7,7 @@ Aufruf als `kb-bunt` (jede Taste zufällige Farbe) oder `kb-wave`
 `kb-rgb viz` zeigt denselben Ton wie der Desktop-Visualizer (cava, Konfig saos-kb): alle Tasten babyblau,
 der Ton als Balken in Orangetönen, bei vollem Ausschlag bis in die F-Tasten. Läuft im Hintergrund weiter.
 `kb-rgb ozk` macht alle Tasten aus; jede gedrückte Taste leuchtet 5 s in einer zufälligen Farbe. Läuft im Hintergrund weiter.
+`kb-rgb saos` lässt den SAOS-Verlauf (rot/pink/lila/blau wie in den Kacheln) schräg über die Tasten wandern. Läuft im Hintergrund weiter.
 `kb-rgb finger` färbt die Tasten nach Finger fürs 10-Finger-Schreiben auf WASD-Basis (Grundtasten hell).
 `kb-rgb pink [RRGGBB]` wie ozk, aber alle Tasten leuchten schwach hellrosa (oder in RRGGBB) und eine gedrückte Taste behält ihre Farbe.
 Grabbt der oskalizer die Tastatur, kommt per evdev nichts an; er schickt die Tastencodes dann an OZK_SOCKET.
@@ -93,6 +94,27 @@ def wave(fd, speed=0.25, width=1.5):
         shift = (time.time() - start) * speed
         set_frame(fd, [[wave_color(col / (COLS * width) - shift) for col in range(COLS)]
                        for _ in range(ROWS)], delay=0.002)
+        time.sleep(0.03)
+
+
+SAOS_COLORS = [(255, 60, 80), (255, 95, 162), (160, 90, 255), (77, 141, 255)]  # rot, pink, lila, blau
+
+
+def saos_color(pos):
+    # Verlauf rot -> pink -> lila -> blau -> zurück, pos wie bei wave_color
+    pos = (pos % 1.0) * len(SAOS_COLORS)
+    i = int(pos)
+    a, b = SAOS_COLORS[i], SAOS_COLORS[(i + 1) % len(SAOS_COLORS)]
+    return tuple(int(x + (y - x) * (pos - i)) for x, y in zip(a, b))
+
+
+def saos(fd, speed=0.12):
+    # SAOS-Verlauf wie in den Kacheln, läuft schräg über die Tastatur und bewegt sich
+    start = time.time()
+    while True:
+        shift = (time.time() - start) * speed
+        set_frame(fd, [[saos_color((col + row * 1.5) / 30 - shift) for col in range(COLS)]
+                       for row in range(ROWS)], delay=0.002)
         time.sleep(0.03)
 
 
@@ -318,7 +340,7 @@ def ozk_schleife(fd, tasten, geraete, sock, grund, halten):
         set_frame(fd, bild, delay=0.002)
 
 
-MODES = {"bunt": bunt, "wave": wave, "farbe": farbe, "viz": viz, "ozk": ozk, "pink": pink, "finger": finger}
+MODES = {"bunt": bunt, "wave": wave, "farbe": farbe, "viz": viz, "ozk": ozk, "pink": pink, "finger": finger, "saos": saos}
 
 if __name__ == "__main__":
     name = os.path.basename(sys.argv[0])
@@ -331,7 +353,7 @@ if __name__ == "__main__":
         except ValueError:
             sys.exit("Aufruf: kb-rgb farbe RRGGBB")
     stop_running_wave()
-    if mode in ("wave", "viz", "ozk", "pink") and os.fork():
+    if mode in ("wave", "viz", "ozk", "pink", "saos") and os.fork():
         sys.exit(0)  # Welle läuft im Hintergrund weiter
     fd = os.open(find_device(), os.O_RDWR)
     try:

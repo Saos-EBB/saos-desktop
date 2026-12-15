@@ -8,7 +8,7 @@ RGB="$HOME/.local/bin/kb-rgb"
 STAND="$XDG_RUNTIME_DIR/saos-kb-modus"
 
 # name:hex (ohne hex = Effekt von kb-rgb)
-MODI=(pink: bunt: viz: ozk: finger: blau:6ebeff "weiß:ffffff" aus:000000)
+MODI=(saos: pink: bunt: viz: ozk: finger: blau:6ebeff "weiß:ffffff" aus:000000)
 PINK_GRUND=550000  # Startfarbe für Modus 1
 
 verbunden() { grep -qs 'HID_ID=0003:00001532:00000A24' /sys/class/hidraw/hidraw*/device/uevent; }
@@ -18,7 +18,7 @@ feld() {  # feld <hex> – Farbfeld in der echten Farbe
 }
 
 anzeigen() {
-  local hinweis=${1:-"[1-8] wählen [f] eigene farbe [q] zu"} modus i=0 m name hex farbe
+  local hinweis=${1:-"[1-9] wählen [f] eigene farbe [q] zu"} modus i=0 m name hex farbe
   modus=$(cat "$STAND" 2>/dev/null) || modus=
   {
     if verbunden; then kopf "KBD" "${modus:-—}"; else kopf "KBD" "getrennt"; fi
@@ -29,9 +29,11 @@ anzeigen() {
       i=$((i + 1)); name=${m%%:*}; hex=${m#*:}
       farbe=$GRAU; [ "$name" = "$modus" ] && farbe=$LILA
       # %-6s zählt Bytes: „weiß“ selbst auffüllen
-      printf '%s%s %s%s%*s' "$GRAU" "$i" "$farbe" "$name" $(( 7 - ${#name} )) ""
+      if [ "$name" = "$modus" ]; then printf '%s%s %s%*s' "$GRAU" "$i" "$(verlauf "$name")" $(( 7 - ${#name} )) ""
+      else printf '%s%s %s%s%*s' "$GRAU" "$i" "$farbe" "$name" $(( 7 - ${#name} )) ""; fi
       case "$name" in
         pink) feld $PINK_GRUND; printf ' %stasten behalten farbe%s' "$GRAU" "$AUS" ;;
+        saos) verlauf "████████████"; printf ' %sverlauf wandert%s' "$GRAU" "$AUS" ;;
         bunt) printf '%sjede Taste anders%s' "$GRAU" "$AUS" ;;
         viz)  feld 0057ff; printf ' '; feld ff3200; printf ' %ston in orange%s' "$GRAU" "$AUS" ;;
         ozk)  printf '%staste leuchtet 5 s%s' "$GRAU" "$AUS" ;;
@@ -60,7 +62,7 @@ setzen() {
 eigene_farbe() {
   local hex
   printf '\e[?25h'; stty echo 2>/dev/null; clear
-  printf '%sfarbe als hex, z.b. 4d8dff:%s ' "$LILA" "$AUS"
+  printf '%sfarbe als hex, z.b. 4d8dff:%s ' "$(vfarbe 500)" "$AUS"
   IFS= read -r hex
   printf '\e[?25l'; stty -echo 2>/dev/null; clear
   hex=${hex#\#}

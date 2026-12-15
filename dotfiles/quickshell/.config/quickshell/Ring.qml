@@ -98,7 +98,7 @@ PanelWindow {
                 x: -mitte.radius; y: -mitte.radius
                 color: "transparent"
                 border.width: 1
-                border.color: Qt.rgba(0.302, 0.553, 1, 0.35)   // akzent, 35 %
+                border.color: Qt.rgba(0.627, 0.353, 1, 0.35)   // akzent (lila), 35 %
             }
 
             Repeater {

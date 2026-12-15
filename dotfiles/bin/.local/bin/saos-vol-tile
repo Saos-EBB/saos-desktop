@@ -60,12 +60,13 @@ anzeigen() {
       [ -n "$karte" ] || continue
       i=$((i + 1))
       farbe=$GRAU; [ "$aktiv" = 1 ] && farbe=$LILA
+      [ "$aktiv" = 1 ] && name=$(verlauf "$name")
       printf '%s%s %s%s%s\n' "$GRAU" "$i" "$farbe" "$name" "$AUS"
     done <<< "$liste"
     (( i == 0 )) && printf '%skeine Ausgabe%s\n' "$GRAU" "$AUS"
     echo; linie
     if [ "$boost" = an ]; then
-      printf '%s%-12s%s%s%s\n' "$GRAU" "bass-boost" "$FETT$LILA" "AN" "$AUS"
+      printf '%s%-12s%s%s%s\n' "$GRAU" "bass-boost" "$FETT" "$(verlauf AN)" "$AUS"
     else
       printf '%s%-12s%s%s\n' "$GRAU" "bass-boost" "aus" "$AUS"
     fi
