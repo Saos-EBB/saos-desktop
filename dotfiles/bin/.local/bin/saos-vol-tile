@@ -17,7 +17,7 @@ echte_ausgabe() {
 }
 
 # Mögliche Ausgaben: je Karte die verfügbaren Profile mit Ausgang (ohne off/pro-audio).
-# Bluetooth: nur ein Eintrag je Gerät (aktives Profil, sonst das mit höchster Priorität).
+# Nur ein Eintrag je Karte (aktives Profil, sonst das mit höchster Priorität).
 # Aktiv = die Karte, auf der der Ton gerade wirklich rausgeht.
 # Ausgabe: karte<TAB>profil<TAB>name<TAB>aktiv(1/0)
 ausgaben() {
@@ -29,9 +29,7 @@ ausgaben() {
     | ($k.properties["device.description"] // $k.name) as $kname
     | [ $k.profiles | to_entries[]
         | select(.value.sinks > 0 and .value.available and (.key | test("^(off|pro-audio)$") | not)) ]
-    | if ($k.name | startswith("bluez"))
-      then ([ .[] | select(.key == $k.active_profile) ] + (sort_by(-.value.priority))) | .[:1]
-      else . end
+    | ([ .[] | select(.key == $k.active_profile) ] + (sort_by(-.value.priority))) | .[:1]
     | .[]
     | [ $k.name, .key,
         ( if   (.key | test("Headphones|headset|Kopfh"; "i")) then "Kopfhörer"
