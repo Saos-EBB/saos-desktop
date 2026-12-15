@@ -51,7 +51,7 @@ hl.monitor({
     scale    = "auto",
 })
 
--- Bildmodi für den KTC: Meta+F9 Lesen, F10 Video, F11 Gaming.
+-- Bildmodi für KTC + Koorui: Meta+F9 Lesen, F10 Video, F11 Gaming.
 -- Meta+F12 schaltet im aktuellen Modus durch: Tag -> Grau -> Nacht -> Tag.
 -- Die Stufe bleibt beim Moduswechsel erhalten (das Wetter ändert sich ja nicht).
 --   hz           Bildrate (2560x1440 kann 60/120/144)
@@ -61,6 +61,9 @@ hl.monitor({
 --   helligkeit   / saettigung: wie hell/bunt SDR-Inhalte im HDR sind (nur mit hdr)
 --   stufen       je Stufe kelvin (6500 = neutral, kleiner = wärmer) und gamma in % (braucht hyprsunset)
 local ktc = "desc:Shenzhen KTC Technology Group H27T7P"
+-- Koorui (meldet sich als HKC 27E6CA): physisch 1920x1080, scale 0.75 → 2560x1440 logisch
+-- wie der KTC, rechts daneben. Schaltet die Bildmodi mit, kann aber kein FreeSync.
+local koorui = "desc:HKC OVERSEAS LIMITED 27E6CA"
 local bildmodi = {
     -- weiß auf schwarz, Terminal: matt und warm, schont die Augen
     lesen  = { name = "Lesen",  hz = 144, bit = 8,  hdr = false, vrr = 0,
@@ -105,6 +108,18 @@ local function bildmodus(m, still)
         position      = "auto",
         scale         = 1,
         vrr           = m.vrr ~= 0 and m.vrr or false,  -- 0 schaltet nicht zuverlässig aus
+        cm            = m.hdr and "hdr" or "srgb",
+        bitdepth      = m.bit,
+        sdrbrightness = m.hdr and m.helligkeit or 1,
+        sdrsaturation = m.hdr and m.saettigung or 1,
+    })
+    hl.monitor({
+        output        = koorui,
+        -- max. 120 Hz: hängt am Anker-USB-C-Dock (nur 2 DP-Lanes), bei 144 Hz Link-Abbrüche (Test 14.12.)
+        mode          = "1920x1080@" .. math.min(m.hz, 120),
+        position      = "auto-right",
+        scale         = 0.75,
+        vrr           = false,
         cm            = m.hdr and "hdr" or "srgb",
         bitdepth      = m.bit,
         sdrbrightness = m.hdr and m.helligkeit or 1,
