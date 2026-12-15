@@ -24,6 +24,13 @@ ShellRoot {
         function aus(): void { uhr.an = false }
     }
 
+    Blitz { id: blitz }
+
+    IpcHandler {
+        target: "blitz"
+        function zeigen(farbe: string, ms: int): void { blitz.zeigen(farbe, ms) }
+    }
+
     IpcHandler {
         target: "ring"
         function toggle(): void { ring.umschalten() }

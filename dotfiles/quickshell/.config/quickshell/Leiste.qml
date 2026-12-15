@@ -57,7 +57,8 @@ PanelWindow {
             height: parent.height
             visible: Status.timer !== ""
             text: Status.timer
-            gewaehlt: true
+            hervor: true
+            hervorFarbe: Farben.neon
             onLinks: Status.starte([Quickshell.env("HOME") + "/.local/bin/saos-timer"])
         }
         Etikett {

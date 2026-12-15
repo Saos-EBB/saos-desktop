@@ -275,6 +275,7 @@ end
 -- Meta+W: Regen (zufälliger Satz) <-> Uhr, setzt Dichte zurück; Meta+Alt+W: mehr Regen (max 5×);
 -- Meta+Shift+W: aus (nur Visualizer)
 hl.bind(mod .. " + W",           hl.dsp.exec_cmd(bin .. "saos-anim next"))
+hl.bind(mod .. " + ALT + W",     hl.dsp.exec_cmd(bin .. "saos-anim mehr"))
 hl.bind(mod .. " + SHIFT + W",   hl.dsp.exec_cmd(bin .. "saos-anim off"))
 -- Meta+Space bleibt frei (kein Launcher). Podman-Übersicht liegt im Ring (Meta+Shift+Space).
 hl.bind(mod .. " + O",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-oskalizer")) -- Meta+O: Oskalizer als Kachel
@@ -290,7 +291,6 @@ end)
 hl.bind(mod .. " + SHIFT + T",   hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-timer"))
 hl.bind(mod .. " + ssharp",      hl.dsp.exec_cmd("kitty --class saos-todo -e " .. os.getenv("HOME") .. "/.local/bin/todo.py"))  -- Meta+ß: Todos
 hl.bind(mod .. " + Escape",      hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-lock"))   -- Meta+Esc: sperren
-hl.bind(mod .. " + ALT + W",     hl.dsp.exec_cmd(bin .. "saos-anim mehr"))
 -- Meta+Entf: Bildschirm aus/an. Solange er aus ist, sind Tastatur (Submap mit catchall) und
 -- Zeigegeräte gesperrt, nur Meta+Entf geht. Global: hypridle ruft bildschirm_an() nach dem Standby.
 local function zeiger(an)
@@ -539,13 +539,7 @@ hl.window_rule({
     size   = { 640, 90 },
 })
 
--- Timer-Blitz (~/.local/bin/pinkflash): sofort sichtbar, nimmt keinen Fokus
-hl.window_rule({
-    name  = "pinkflash",
-    match = { class = "^python3$", title = "^pinkflash$" },
-    no_anim          = true,
-    no_initial_focus = true,
-})
+-- Timer-Blitz (pinkflash) ist seit F45 Blitz.qml in der Quickshell, braucht keine Fensterregel
 
 -- agent-tile (Super+A) und local-tile (Meta+Q): Quellen in ~/dev; fehlt ein Repo, läuft der Rest weiter
 local function laden(pfad)

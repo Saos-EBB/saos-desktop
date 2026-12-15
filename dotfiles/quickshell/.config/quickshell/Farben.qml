@@ -11,6 +11,7 @@ Singleton {
     readonly property color gedimmt:  "#8a8a94"
     readonly property color akzent:   "#4d8dff"
     readonly property color akzent2:  "#ff5fa2"
+    readonly property color neon:     "#39ff14"   // laufender Timer in der Leiste, soll rausstechen
     readonly property string schrift: "JetBrains Mono"
     readonly property string leistenSchrift: "Mexican Pride"   // ganze Leiste (Saos 13.12.2026)
     readonly property int groesse:    11
