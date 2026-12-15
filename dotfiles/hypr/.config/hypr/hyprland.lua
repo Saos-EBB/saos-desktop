@@ -291,6 +291,7 @@ end
 -- Meta+Shift+W: aus (nur Visualizer)
 hl.bind(mod .. " + W",           hl.dsp.exec_cmd(bin .. "saos-anim next"))
 hl.bind(mod .. " + ALT + W",     hl.dsp.exec_cmd(bin .. "saos-anim mehr"))
+hl.bind(mod .. " + CTRL + W",    hl.dsp.exec_cmd(bin .. "saos-viz toggle"))   -- Visualizer aus-/einblenden
 hl.bind(mod .. " + SHIFT + W",   hl.dsp.exec_cmd(bin .. "saos-anim off"))
 -- Meta+Space bleibt frei (kein Launcher). Podman-Übersicht liegt im Ring (Meta+Shift+Space).
 hl.bind(mod .. " + O",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-oskalizer")) -- Meta+O: Oskalizer als Kachel

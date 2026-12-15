@@ -2,17 +2,24 @@
 # Audio-Visualizer auf der Hintergrund-Ebene (hinter allen Fenstern), ein Panel je Monitor.
 # Immer an, unten volle Breite, 50 % Höhe; Balken im SAOS-Verlauf blau → lila → pink → rot (cava/saos).
 # Ohne Ton sind alle Balken null (unsichtbar), cava schläft nach 3 s (sleep_timer).
-# Aufruf beim Start und bei monitor.added/removed (hyprland.lua) – startet alle Panels neu.
+# Aufruf beim Start und bei monitor.added/removed (hyprland.lua) und nach saos-bg – startet alle Panels neu.
+# `saos-viz toggle` (Strg+Meta+W) blendet ihn aus/ein. Ausgeblendet bleibt er bis zum nächsten Login
+# (Merker im XDG_RUNTIME_DIR), nach dem Login ist er immer an.
 set -u
 HOEHE_PROZENT=50
 RUN="${XDG_RUNTIME_DIR:-/tmp}/saos-viz"
+AUS="$RUN/aus"
 mkdir -p "$RUN"
+if [ "${1:-}" = toggle ]; then
+  if [ -e "$AUS" ]; then rm -f "$AUS"; else touch "$AUS"; fi
+fi
 
 # alte Panels beenden
 for f in "$RUN"/*.pid; do
   [ -f "$f" ] && { kill -CONT -- "-$(cat "$f")" 2>/dev/null; kill -- "-$(cat "$f")" 2>/dev/null; }
   rm -f "$f"
 done
+[ -e "$AUS" ] && exit 0   # ausgeblendet
 
 hyprctl monitors -j | jq -r '.[] | select(.disabled | not) | "\(.name) \(.height) \(.scale)"' |
 while read -r name hoehe scale; do

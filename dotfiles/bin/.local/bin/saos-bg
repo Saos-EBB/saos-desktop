@@ -24,4 +24,9 @@ while read -r name w h; do
 done < <(hyprctl monitors -j | jq -r '.[] | select(.disabled | not) | "\(.name) \(.width) \(.height)"')
 
 pkill -x swaybg
-[ ${#args[@]} -gt 0 ] && exec swaybg "${args[@]}" 9>&-   # Sperre nicht an swaybg vererben
+[ ${#args[@]} -gt 0 ] || exit 0
+setsid -f swaybg "${args[@]}" 9>&-   # Sperre nicht an swaybg vererben
+# Auf der Hintergrund-Ebene liegt das zuletzt erzeugte Fenster oben: Visualizer danach neu starten,
+# sonst verdeckt das neue swaybg ihn (saos-viz hält sich an Strg+Meta+W = aus)
+sleep 0.5
+exec "$HOME/.local/bin/saos-viz" 9>&-
