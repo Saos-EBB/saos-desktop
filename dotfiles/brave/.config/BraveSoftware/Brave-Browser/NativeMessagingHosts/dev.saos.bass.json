@@ -3,5 +3,5 @@
   "description": "SAOS YT: Bass-Knopf, Timestamps, Downloads (saos-bass-host)",
   "path": "/home/USER/.local/bin/saos-bass-host",
   "type": "stdio",
-  "allowed_origins": ["chrome-extension://kggppckbieinelbkkijcmcbioimakjpp/"]
+  "allowed_origins": ["chrome-extension://kggppckbieinelbkkijcmcbioimakjpp/", "chrome-extension://odlameecjipmbmbejkplpemijjgpljce/"]
 }
