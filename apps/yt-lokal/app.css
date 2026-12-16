@@ -1,0 +1,36 @@
+/* SAOS YT lokal – gleiche Tokens wie yt-skin: bg #0b0b0d, text #e6e6ea, muted #8a8a94, line #a05aff, ink #2a2a30. Ecken 0, keine Schatten. */
+html, body { margin: 0; height: 100%; background: #0b0b0d; color: #e6e6ea; font: 13px/1.55 "JetBrains Mono", monospace; }
+body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+* { box-sizing: border-box; }
+::selection { background: #2a2a30; }
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-thumb { background: #2a2a30; }
+
+.bar { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid #2a2a30; }
+.bar .p { color: #a05aff; font-weight: 700; }
+.bar input { flex: 1; min-width: 0; background: transparent; border: 0; color: #e6e6ea; font: inherit; outline: none; caret-color: #a05aff; }
+.k { color: #8a8a94; font-size: 11px; white-space: nowrap; }
+.k b { color: #a05aff; font-weight: 400; }
+
+.liste { overflow: auto; padding: 12px 16px; }
+.sec { color: #8a8a94; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; margin: 0 0 6px; }
+.row { display: grid; grid-template-columns: 4ch minmax(0, 1fr) 12ch 6ch; gap: 0 10px; white-space: pre; cursor: pointer; outline: none; }
+.row > span { overflow: hidden; text-overflow: ellipsis; }
+.row.hd { color: #8a8a94; font-size: 11px; letter-spacing: 1px; border-bottom: 1px solid #2a2a30; margin-bottom: 4px; cursor: default; }
+.row:not(.hd):hover .t { color: #a05aff; }
+.row:focus { background: #2a2a30; }
+.row.on .t, .row.on .n { color: #a05aff; font-weight: 600; }
+.m { color: #8a8a94; }
+.leer { color: #8a8a94; padding: 8px 0; }
+
+.player { border-top: 1px solid #2a2a30; padding: 10px 16px 12px; }
+.player .zeile { display: flex; gap: 12px; align-items: baseline; }
+.player .titel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prog { position: relative; height: 14px; margin-top: 6px; cursor: pointer; }
+.prog .spur { position: absolute; left: 0; right: 0; top: 6px; height: 2px; background: #2a2a30; }
+.prog .gespielt { position: absolute; left: 0; top: 6px; height: 2px; width: 100%; background: #a05aff; transform-origin: left; transform: scaleX(0); }
+.prog .kopf { position: absolute; top: 2px; width: 2px; height: 10px; background: #e6e6ea; left: 0; }
+.status { color: #8a8a94; font-size: 11px; margin-top: 4px; min-height: 1.5em; }
+
+/* SAOS-Verlauf (rot -> pink -> lila -> blau); Einzelakzent lila statt blau */
+.bar .p { background: linear-gradient(90deg, #ff3c50, #ff5fa2, #a05aff, #4d8dff); -webkit-background-clip: text; background-clip: text; color: transparent; }
