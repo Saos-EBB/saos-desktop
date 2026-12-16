@@ -5,3 +5,6 @@ bootstrap.log
 *.woff2
 bootstrap-warnungen.txt
 __pycache__/
+\#*#
+.#*
+*.bak-*

@@ -17,10 +17,10 @@ verlinke() {
         mv "$ziel" "$ziel.bak-$heute"
         warn "gesichert: ${ziel/#$HOME/~} → .bak-$heute"
       fi
-    done < <(cd "$REPO/dotfiles/$p" && find . -type f -o -type l)
+    done < <(cd "$REPO/dotfiles/$p" && find . -name __pycache__ -prune -o \( -type f -o -type l \) -print)
   done
   mkdir -p "$HOME/.local/bin" "$HOME/.config"
-  stow --no-folding -d "$REPO/dotfiles" -t "$HOME" -R "$@"
+  stow --no-folding --ignore=__pycache__ -d "$REPO/dotfiles" -t "$HOME" -R "$@"
   systemctl --user daemon-reload 2>/dev/null || true
   ok "stow: $*"
 }
