@@ -1,12 +1,12 @@
-;;; saos-rainbow.el --- Regenbogen-Klammern im SAOS-Verlauf -*- lexical-binding: t -*-
-;; Kein Paket. ( [ { und ) ] } bekommen je Verschachtelungstiefe eine Farbe aus dem
-;; SAOS-Verlauf rot -> pink -> lila -> blau (danach wieder von vorn).
+;;; saos-rainbow.el --- Regenbogen-Klammern in Gelb/Grün -*- lexical-binding: t -*-
+;; Kein Paket. ( [ { und ) ] } bekommen je Verschachtelungstiefe eine eigene Farbe:
+;; Gelb- und Grüntönen im Wechsel (Saos, 15.12.: besser sichtbar als der SAOS-Verlauf).
 ;; Klammern in Strings/Kommentaren bleiben normal. Schließende Klammer ohne
 ;; Gegenstück: rot unterstrichen.
 ;; Tiefe kommt aus syntax-ppss (Emacs' eigener Klammer-Parser, gecacht -> schnell).
 
-(defvar saos-rainbow-farben ["#ff3c50" "#ff5fa2" "#a05aff" "#4d8dff"]
-  "Farben je Tiefe, Reihenfolge = SAOS-Verlauf.")
+(defvar saos-rainbow-farben ["#ffd866" "#55ff88" "#d4f53c" "#3fe0b0"]
+  "Farben je Tiefe: gelb, grün, zitronengelb, mint (wechseln ab, damit Nachbarn klar trennbar).")
 
 (defvar saos-rainbow--faces
   (vconcat (seq-map-indexed
