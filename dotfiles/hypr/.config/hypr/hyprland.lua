@@ -36,8 +36,11 @@ local function laptop_pruefen(zu)
     if zu == nil then zu = deckel_zu() end
     local extern = extern_dran()
     hl.monitor((zu and extern) and { output = laptop.output, disabled = true } or laptop)
-    if not extern then
-        hl.dispatch(hl.dsp.dpms({ action = zu and "off" or "on" }))
+    -- Deckel offen: Bildschirm immer an (auch wenn beim Abstecken der alte Monitor noch kurz gemeldet wird)
+    if not zu then
+        hl.dispatch(hl.dsp.dpms({ action = "on" }))
+    elseif not extern then
+        hl.dispatch(hl.dsp.dpms({ action = "off" }))
     end
 end
 hl.bind("switch:on:Lid Switch",  function () laptop_pruefen(true)  end, { locked = true })
@@ -105,10 +108,10 @@ local function bildmodus(m, still)
     hl.monitor({
         output        = ktc,
         mode          = "2560x1440@" .. m.hz,
-        position      = "auto",
+        position      = "0x0",      -- links (KTC steht links auf dem Tisch)
         scale         = 1,
         vrr           = m.vrr ~= 0 and m.vrr or false,  -- 0 schaltet nicht zuverlässig aus
-        cm            = m.hdr and "hdr" or "srgb",
+        cm            = m.hdr and "hdr" or "edid",
         bitdepth      = m.bit,
         sdrbrightness = m.hdr and m.helligkeit or 1,
         sdrsaturation = m.hdr and m.saettigung or 1,
@@ -117,10 +120,10 @@ local function bildmodus(m, still)
         output        = koorui,
         -- max. 120 Hz: hängt am Anker-USB-C-Dock (nur 2 DP-Lanes), bei 144 Hz Link-Abbrüche (Test 14.12.)
         mode          = "1920x1080@" .. math.min(m.hz, 120),
-        position      = "auto-right",
+        position      = "2560x0",   -- rechts vom KTC
         scale         = 0.75,
         vrr           = false,
-        cm            = m.hdr and "hdr" or "srgb",
+        cm            = m.hdr and "hdr" or "edid",
         bitdepth      = m.bit,
         sdrbrightness = m.hdr and m.helligkeit or 1,
         sdrsaturation = m.hdr and m.saettigung or 1,
@@ -269,7 +272,7 @@ hl.gesture({
 -- TASTEN --
 -----------------
 -- Ursprünglich aus ~/Schreibtisch/Shortcuts.txt (KDE + Krohnkite), Stand saos-desktop 12/2026.
--- Neu 13.12.2026: Emacs statt Zed, mc statt Dolphin, Meta+Space frei, Meta+# Sammelkachel, Ring in Quickshell.
+-- Neu 13.12.2026: Emacs statt Zed (16.12.: Zed wieder auf Meta+Z, Emacs auf Meta+Shift+Z), mc statt Dolphin, Meta+Space frei, Meta+# Sammelkachel, Ring in Quickshell.
 
 local mod = "SUPER"
 local app = os.getenv("HOME") .. "/.local/bin/saos-app"
@@ -279,12 +282,15 @@ local app = os.getenv("HOME") .. "/.local/bin/saos-app"
 local apps = {
     { key = "Return", class = "^kitty$",                    cmd = "kitty" },
     { key = "B",      class = "^brave-browser$",            cmd = "brave-browser" },
-    { key = "Z",      class = "^emacs$",                    cmd = "emacs" },
+    { key = "Z",      class = "^dev\\.zed\\.Zed$",            cmd = "zed", neu = false },  -- Meta+Z: Zed (seit 16.12.)
+    { key = "SHIFT + Z", class = "^emacs$",                 cmd = "emacs", neu = false },  -- Meta+Shift+Z: Emacs
     { key = "N",      class = "^saos-files$",               cmd = "kitty --class saos-files " .. os.getenv("HOME") .. "/.local/bin/saos-files" },
 }
 for _, a in ipairs(apps) do
     hl.bind(mod .. " + " .. a.key,             hl.dsp.exec_cmd(app .. " '" .. a.class .. "' " .. a.cmd))
-    hl.bind(mod .. " + SHIFT + " .. a.key,     hl.dsp.exec_cmd(a.cmd))
+    if a.neu ~= false then
+        hl.bind(mod .. " + SHIFT + " .. a.key, hl.dsp.exec_cmd(a.cmd))
+    end
 end
 
 -- Meta+W: Regen (zufälliger Satz) <-> Uhr, setzt Dichte zurück; Meta+Alt+W: mehr Regen (max 5×);

@@ -2,7 +2,7 @@
 # Phase 05, Teil User: Emacs-Config, Bash-Aliase, Tree-sitter-Grammatiken, Node/LSP prüfen.
 source "$(dirname "$0")/../lib/user.sh"
 
-verlinke emacs bash brave llama
+verlinke emacs bash brave llama zed
 
 # Dunkel für GTK/Portal: Brave und Webseiten (prefers-color-scheme) folgen dem
 gsettings set org.gnome.desktop.interface color-scheme prefer-dark
