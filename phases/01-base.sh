@@ -44,6 +44,12 @@ if [ -w /sys/class/power_supply/BAT0/charge_control_end_threshold ]; then
   ok "Akku lädt nur bis $(cat /sys/class/power_supply/BAT0/charge_control_end_threshold) % (ab $(cat /sys/class/power_supply/BAT0/charge_control_start_threshold) % wieder)"
 fi
 
+info "01 – Energieprofile: ppd ohne amd_pstate-Treiber (boost-Schreibfehler, siehe Datei)"
+install -d -m 755 /etc/systemd/system/power-profiles-daemon.service.d
+install -m 644 "$REPO/system/power-profiles/10-ohne-amd-pstate.conf" /etc/systemd/system/power-profiles-daemon.service.d/10-ohne-amd-pstate.conf
+systemctl daemon-reload
+systemctl try-restart power-profiles-daemon
+
 info "01 – Immer an (kein Standby, auch nicht bei Deckel zu)"
 install -d -m 755 /etc/systemd/logind.conf.d
 install -m 644 "$REPO/system/logind/10-immer-an.conf" /etc/systemd/logind.conf.d/10-immer-an.conf

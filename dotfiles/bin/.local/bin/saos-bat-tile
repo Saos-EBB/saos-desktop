@@ -45,6 +45,7 @@ anzeigen() {
       && zeile "ladegrenze" "$(cat $B/charge_control_start_threshold)–$(cat $B/charge_control_end_threshold) %"
     echo; linie
     zeile "profil" "$profil"
+    [ -n "$profil_fehler" ] && zeile "fehler" "$profil_fehler"
     zeile "helligkeit" "$hell"
     if "$WACHE" laeuft; then
       zeile "tastatur" "$(verlauf blinkt)${TEXT} · akku-warnung"
@@ -69,7 +70,9 @@ while true; do
   case "$taste" in
     q|$'\e') exit 0 ;;
     w) "$WACHE" aus ;;
-    p) powerprofilesctl set "$(naechstes_profil)" >/dev/null 2>&1 ;;
+    p) # Fehler nicht wegwerfen, sondern in der Kachel zeigen (sonst tut p scheinbar nichts)
+       if fehler=$(powerprofilesctl set "$(naechstes_profil)" 2>&1); then profil_fehler=""
+       else profil_fehler=$(printf '%s' "$fehler" | tail -n1 | cut -c1-60); fi ;;
     +) brightnessctl -q s 5%+ ;;
     -) brightnessctl -q s 5%- ;;
   esac
