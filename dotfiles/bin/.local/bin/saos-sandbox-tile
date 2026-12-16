@@ -15,7 +15,9 @@
 #   Agent       ~/sandbox/home/aktivitaet/<id>.jsonl (pi --mode json), inkrementell gelesen.
 #
 # Tasten: p Container pausieren, w weiter, x zweimal (3 s) = Container stoppen (podman kill),
-#         l letzte Antwort groß (↑↓/Bild↑↓ scrollen, Esc/l zurück), q/Esc zu.
+#         l letzte Antwort groß (↑↓/Bild↑↓ scrollen, Esc/l zurück), q/Esc zu,
+#         d Denken-Ansicht: Live-Feed aus Reasoning, Antwort-Text und Werkzeugaufrufen
+#           (folgt automatisch dem Ende; ↑/Bild↑ hält an, G oder f folgt wieder, g Anfang, d/Esc zurück).
 #         Befehle gehen nur an den Container llm-sandbox.
 # Test: `saos-sandbox-tile --einmal` druckt einen Stand.
 #   SAOS_SANDBOX_DIR=/pfad       statt ~/sandbox (Testdaten)
@@ -450,6 +452,26 @@ class Strom:
         self.ende = None
         self.antwort = ""       # Text der aktuellen/letzten Assistenten-Nachricht
         self.groesse = 0
+        self.feed = []          # durchgehender Feed fürs Denken-Fenster: {"art": denkt|text|tool, "text", ...}
+        self.feed_tools = {}    # toolCallId → Feed-Eintrag
+        self.feed_zeichen = 0
+
+    FEED_MAX = 200_000          # Zeichen gesamt; älteste Einträge fallen vorne raus
+
+    def feed_neu(self, art, text="", **kw):
+        e = {"art": art, "text": text, "cache": None, "icon": "", "ergebnis": None, "fehler": False}
+        e.update(kw)
+        self.feed.append(e)
+        self.feed_zeichen += len(text)
+        return e
+
+    def feed_dazu(self, e, d):
+        e["text"] += d
+        e["cache"] = None
+        self.feed_zeichen += len(d)
+        while self.feed_zeichen > self.FEED_MAX and len(self.feed) > 1:
+            alt = self.feed.pop(0)
+            self.feed_zeichen -= len(alt["text"]) + len(alt.get("ergebnis") or "")
 
     def jetzt(self, live):
         return time.time() if live else self.t_bekannt
@@ -521,11 +543,13 @@ class Strom:
             b = self.bloecke.get(ci)
             if at == "thinking_start":
                 b = {"art": "denkt", "text": "", "t0": t if live else None, "n": 0,
-                     "schritt": self.schritt(t, ICON["denkt"], "denkt …", aktiv=True)}
+                     "schritt": self.schritt(t, ICON["denkt"], "denkt …", aktiv=True),
+                     "feed": self.feed_neu("denkt", icon=ICON["denkt"])}
                 self.bloecke[ci] = self.block = b
             elif at == "text_start":
                 b = {"art": "schreibt", "text": "", "t0": t if live else None, "n": 0,
-                     "schritt": self.schritt(t, ICON["text"], "antwortet …", aktiv=True)}
+                     "schritt": self.schritt(t, ICON["text"], "antwortet …", aktiv=True),
+                     "feed": self.feed_neu("text", icon=ICON["text"])}
                 self.bloecke[ci] = self.block = b
             elif at == "toolcall_start":
                 name = ae.get("toolName") or "werkzeug"
@@ -539,6 +563,8 @@ class Strom:
                 b["text"] = (b["text"] + d)[-6000:]
                 b["n"] += len(d)
                 self.block = b
+                if b.get("feed") is not None and at != "toolcall_delta":
+                    self.feed_dazu(b["feed"], d)
                 if at == "text_delta":
                     self.antwort += d
                 s = b["schritt"]
@@ -553,6 +579,10 @@ class Strom:
                 if b:
                     s = b["schritt"]
                     inhalt = ae.get("content") if isinstance(ae.get("content"), str) else b["text"]
+                    fe = b.get("feed")
+                    if fe is not None and isinstance(ae.get("content"), str) and ae["content"] != fe["text"]:
+                        self.feed_zeichen += len(ae["content"]) - len(fe["text"])
+                        fe["text"], fe["cache"] = ae["content"], None  # vollständige Fassung statt Deltas
                     s["text"] = einzeilig(inhalt) or ("(leer)" if at == "text_end" else "denkt")
                     s["aktiv"] = False
                     if live and b.get("t0"):
@@ -571,6 +601,8 @@ class Strom:
                     self.tools[tc["id"]] = s
                 s["icon"], s["text"] = werkzeug_text(tc.get("name", "?"), tc.get("arguments"))
                 s["rechts"], s["aktiv"] = "bereit", False
+                if tc.get("id") and tc["id"] not in self.feed_tools:
+                    self.feed_tools[tc["id"]] = self.feed_neu("tool", s["text"], icon=s["icon"])
                 if self.block is b:
                     self.block = next(reversed(self.bloecke.values()), None)
         elif typ == "tool_execution_start":
@@ -580,6 +612,10 @@ class Strom:
                 self.tools[e.get("toolCallId")] = s
             s["icon"], s["text"] = werkzeug_text(e.get("toolName", "?"), e.get("args"))
             s["rechts"], s["aktiv"], s["t_start"] = "läuft", True, (t if live else None)
+            fe = self.feed_tools.get(e.get("toolCallId"))
+            if fe is None:
+                fe = self.feed_tools[e.get("toolCallId")] = self.feed_neu("tool")
+            fe["icon"], fe["text"], fe["cache"] = s["icon"], s["text"], None
             self.werkzeuge += 1
         elif typ == "tool_execution_end":
             s = self.tools.get(e.get("toolCallId"))
@@ -596,6 +632,11 @@ class Strom:
             s["aktiv"] = False
             s["zeile2"] = "↳ " + (erste or "(keine Ausgabe)")
             s["z2farbe"] = ROT if fehler else GRAU
+            fe = self.feed_tools.get(e.get("toolCallId"))
+            if fe is None:
+                fe = self.feed_tools[e.get("toolCallId")] = self.feed_neu("tool", s["text"], icon=s["icon"])
+            fe["ergebnis"] = ("✘ " if fehler else "✔ ") + ms_txt(e.get("durationMs")) + "  " + (erste or "(keine Ausgabe)")
+            fe["fehler"], fe["cache"] = fehler, None
         elif typ == "message_end" and msg.get("role") == "assistant":
             self.token += int((msg.get("usage") or {}).get("output") or 0)
             if msg.get("stopReason") in ("error", "aborted"):
@@ -608,6 +649,7 @@ class Strom:
             abbruch = bool(e.get("aborted"))
             self.ende = "abgebrochen" if abbruch else "fertig"
             self.schritt(t, "■", "abgebrochen" if abbruch else "fertig", ORANGE if abbruch else GRUEN)
+            self.feed_neu("ende", "abgebrochen" if abbruch else "fertig", fehler=abbruch)
             self.bloecke, self.block = {}, None
 
     def laufend(self):
@@ -831,7 +873,58 @@ def antwort_bild(aufgabe, strom, w, h, oben):
     return "\x1b[H" + "\x1b[K\n".join(z[:h]) + "\x1b[K\x1b[J", oben
 
 
-STANDARD_HINWEIS = GRAU + "[p] pause [w] weiter [x x] stopp [l] antwort [q] zu" + AUS
+def feed_zeilen(e, w):
+    """Anzeigezeilen eines Feed-Eintrags (gecacht je Breite; nur der gerade wachsende Eintrag wird neu umbrochen)."""
+    if e["cache"] and e["cache"][0] == w:
+        return e["cache"][1]
+    text = e["text"].replace("\r", "").replace("\x1b", "")
+    art = e["art"]
+    if art == "denkt":
+        z = [LILA + e["icon"] + " denkt" + AUS]
+        z += [GRAU + "  " + x + AUS for x in umbrechen(text.strip("\n") or "…", w - 2)]
+    elif art == "text":
+        z = [LILA + e["icon"] + " antwortet" + AUS]
+        z += [TEXT + "  " + x + AUS for x in umbrechen(text.strip("\n") or "…", w - 2)]
+    elif art == "tool":
+        z = [LILA + kuerzen(e["icon"] + " " * (2 - breite(e["icon"])) + " " + einzeilig(text), w) + AUS]
+        if e["ergebnis"]:
+            z.append(("  " + (ROT if e["fehler"] else GRUEN) + "↳ " + AUS + GRAU
+                      + kuerzen(einzeilig(e["ergebnis"]), w - 4) + AUS))
+    else:
+        z = [(ORANGE if e["fehler"] else GRUEN) + "■ " + einzeilig(text) + AUS]
+    z.append("")
+    e["cache"] = (w, z)
+    return z
+
+
+def denken_bild(aufgabe, strom, w, h, oben, folgen):
+    titel = "DENKEN"
+    if aufgabe:
+        titel += "  " + aufgabe.get("name", "")
+    n = max(1, h - 4)
+    zeilen = []
+    if strom:
+        for e in strom.feed:
+            zeilen.extend(feed_zeilen(e, w))
+    if folgen:
+        oben = max(0, len(zeilen) - n)
+    else:
+        oben = max(0, min(oben, len(zeilen) - n))
+    live = (GRUEN + "● live" if folgen else ORANGE + "‖ angehalten") + AUS
+    if aufgabe and aufgabe.get("status") != "läuft":
+        live += GRAU + "  (" + str(aufgabe.get("status")) + ")" + AUS
+    pos = f"{min(len(zeilen), oben + n)} / {len(zeilen)}"
+    z = [kopf(titel, live + GRAU + "  " + pos + AUS, w), ""]
+    if zeilen:
+        z.extend(zeilen[oben:oben + n])
+    else:
+        z.append(GRAU + ("noch keine Ereignisse – warte auf das Modell …" if aufgabe else "kein Lauf") + AUS)
+    z.extend([""] * (n - len(z) + 2))
+    z.append(GRAU + "[↑↓ Bild↑↓] scrollen  [G/f] folgen  [g] Anfang  [d/Esc] zurück" + AUS)
+    return "\x1b[H" + "\x1b[K\n".join(z[:h]) + "\x1b[K\x1b[J", oben
+
+
+STANDARD_HINWEIS = GRAU + "[p] pause [w] weiter [x x] stopp [d] denken [l] antwort [q] zu" + AUS
 
 
 class Zustand:
@@ -908,7 +1001,7 @@ def main():
     out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
     zs = Zustand()
     zs.c.start()
-    ui = {"meldung": "", "bis": 0.0, "kill": 0.0, "ansicht": "haupt", "oben": 0}
+    ui = {"meldung": "", "bis": 0.0, "kill": 0.0, "ansicht": "haupt", "oben": 0, "folgen": True}
 
     def melde(text, farbe=TEXT, sek=3):
         ui["meldung"], ui["bis"] = farbe + text + AUS, time.monotonic() + sek
@@ -923,6 +1016,8 @@ def main():
             w, h = 86, 31
         if ui["ansicht"] == "antwort":
             s, ui["oben"] = antwort_bild(zs.aufgabe, zs.strom, w, h, ui["oben"])
+        elif ui["ansicht"] == "denken":
+            s, ui["oben"] = denken_bild(zs.aufgabe, zs.strom, w, h, ui["oben"], ui["folgen"])
         else:
             if time.monotonic() < ui["kill"]:
                 hinweis = FETT + ROT + f"[x] nochmal = Container {NAME} stoppen (podman kill)" + AUS
@@ -950,30 +1045,35 @@ def main():
             if daten == b"\x1b":
                 r, _, _ = select.select([fd], [], [], 0.05)
                 if not r:
-                    if ui["ansicht"] == "antwort":
+                    if ui["ansicht"] in ("antwort", "denken"):
                         ui["ansicht"] = "haupt"; zeichnen(); continue
                     return
                 daten += os.read(fd, 64)
-            if ui["ansicht"] == "antwort":
+            if ui["ansicht"] in ("antwort", "denken"):
+                dk = ui["ansicht"] == "denken"
                 try:
                     h = os.get_terminal_size()[1]
                 except OSError:
                     h = 31
                 seite = max(1, h - 5)
-                if daten in (b"l", b"L", b"q", b"Q"):
+                if daten in ((b"d", b"D") if dk else (b"l", b"L")) + (b"q", b"Q"):
                     ui["ansicht"] = "haupt"
-                elif daten in (b"\x1b[A", b"\x1bOA", b"k"):
-                    ui["oben"] -= 1
+                elif daten in (b"\x1b[A", b"\x1bOA", b"k", b"\x1b[5~", b"b", b"\x1b[H", b"\x1bOH", b"g"):
+                    if dk and ui["folgen"]:  # beim Anhalten von der aktuellen Endposition aus weiterscrollen
+                        ui["folgen"] = False
+                    if daten in (b"\x1b[A", b"\x1bOA", b"k"):
+                        ui["oben"] -= 1
+                    elif daten in (b"\x1b[5~", b"b"):
+                        ui["oben"] -= seite
+                    else:
+                        ui["oben"] = 0
                 elif daten in (b"\x1b[B", b"\x1bOB", b"j"):
                     ui["oben"] += 1
-                elif daten in (b"\x1b[5~", b"b"):
-                    ui["oben"] -= seite
                 elif daten in (b"\x1b[6~", b" "):
                     ui["oben"] += seite
-                elif daten in (b"\x1b[H", b"\x1bOH", b"g"):
-                    ui["oben"] = 0
-                elif daten in (b"\x1b[F", b"\x1bOF", b"G"):
+                elif daten in (b"\x1b[F", b"\x1bOF", b"G", b"f"):
                     ui["oben"] = 10 ** 9
+                    ui["folgen"] = True
                 ui["oben"] = max(0, ui["oben"])
                 zeichnen()
                 continue
@@ -983,6 +1083,8 @@ def main():
                 return
             if daten == b"l":
                 ui["ansicht"], ui["oben"] = "antwort", 0
+            elif daten in (b"d", b"D"):
+                ui["ansicht"], ui["oben"], ui["folgen"] = "denken", 0, True
             elif daten == b"p":
                 if da and st.get("state") == "running":
                     befehl(zs, "pause", melde_container); melde("pausiere …")
