@@ -5,7 +5,7 @@
 #    apps/yt-skin/lokal → ~/Musik/YT (die Erweiterung reicht ihn als web_accessible_resource durch)
 # Aufgerufen von saos-ytl (Start), saos-yt (Start) und saos-bass-host (nach jedem Download).
 import json, os, subprocess
-APPS = os.path.expanduser("~/dev/saos-desktop/apps")
+APPS = os.path.join(os.path.realpath(__file__).split("/dotfiles/")[0], "apps")  # apps/ im Repo, egal wie es heißt
 musik = subprocess.run(["xdg-user-dir", "MUSIC"], capture_output=True, text=True).stdout.strip() or os.path.expanduser("~/Musik")
 ordner = os.path.join(musik, "YT")
 try:

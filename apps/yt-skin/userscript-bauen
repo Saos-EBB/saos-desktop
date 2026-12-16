@@ -17,7 +17,7 @@ ziel=${1:-$HOME/Schreibtisch/YouTubeScript.user.js}
 // @run-at       document-end
 // @noframes
 // ==/UserScript==
-// Gebaut von saos-desktop/apps/yt-skin/userscript-bauen – nicht hier ändern, sondern dort in app.js/app.css.
+// Gebaut von hyperland-new/apps/yt-skin/userscript-bauen – nicht hier ändern, sondern dort in app.js/app.css.
 
 KOPF
   cat umschalten.js

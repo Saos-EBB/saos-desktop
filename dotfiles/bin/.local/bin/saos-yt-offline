@@ -8,7 +8,7 @@
 # Medientasten über mpv-mpris (/etc/mpv/scripts). Fortschritt in mpv geht nicht zurück an die Kachel: die macht danach dort weiter, wo sie war.
 import json, os, re, subprocess, sys
 
-APPS = os.path.expanduser("~/dev/saos-desktop/apps")
+APPS = os.path.join(os.path.realpath(__file__).split("/dotfiles/")[0], "apps")  # apps/ im Repo, egal wie es heißt
 QUEUE = os.path.expanduser("~/.local/state/saos/yt-queue.json")
 LAUFZEIT = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 PID = os.path.join(LAUFZEIT, "saos-yt-offline.pid")
