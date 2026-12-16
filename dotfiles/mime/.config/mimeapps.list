@@ -29,4 +29,4 @@ audio/x-wav=mpv.desktop
 audio/wav=mpv.desktop
 audio/mp4=mpv.desktop
 audio/opus=mpv.desktop
-inode/directory=saos-mc.desktop
+inode/directory=saos-files.desktop

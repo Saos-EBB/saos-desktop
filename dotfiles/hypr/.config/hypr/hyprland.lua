@@ -280,7 +280,7 @@ local apps = {
     { key = "Return", class = "^kitty$",                    cmd = "kitty" },
     { key = "B",      class = "^brave-browser$",            cmd = "brave-browser" },
     { key = "Z",      class = "^emacs$",                    cmd = "emacs" },
-    { key = "N",      class = "^saos-mc$",                  cmd = "kitty --class saos-mc mc" },
+    { key = "N",      class = "^saos-files$",               cmd = "kitty --class saos-files " .. os.getenv("HOME") .. "/.local/bin/saos-files" },
 }
 for _, a in ipairs(apps) do
     hl.bind(mod .. " + " .. a.key,             hl.dsp.exec_cmd(app .. " '" .. a.class .. "' " .. a.cmd))
