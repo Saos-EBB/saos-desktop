@@ -4,7 +4,7 @@ Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
 ## 2026-12-16 – Umzug: ein Repo
 
-- **Alles in hyperland-new** (Ordner `~/dev/hyperland-new`, vorher `~/dev/fedora-setup`). Aufgelöst: `saos-desktop` und `hyperland-tiles-`; beide auf GitHub unverändert, lokal zum Löschen freigegeben nach Prüfung. Deren Doku liegt unter `docs/history/`.
+- **Alles in hyperland-new** (Ordner `~/dev/hyperland-new`, vorher `~/dev/fedora-setup`). Aufgelöst: `saos-desktop` und `hyperland-tiles-`; beide auf GitHub unverändert, lokal gelöscht (16.12., ebenso ~/fedora-setup). Deren Doku liegt unter `docs/history/`.
 - **apps/yt-skin + apps/yt-lokal** aus saos-desktop übernommen (die einzigen dort noch live genutzten Teile). `saos-ytl`, `saos-ytl-liste`, `saos-yt-offline` finden `apps/` relativ zum Repo. yt-skin hat einen festen `key` → die Erweiterungs-ID ist immer `negekcjmecajnlciinbonodccejklfnn`, egal wo der Ordner liegt (Brave: einmal „Entpackt laden“ aus `apps/yt-skin`). Einträge weiter unten mit `~/dev/saos-desktop/apps` und ID `kggpp…` sind damit überholt.
 - **Verworfen** (bleibt nur auf GitHub in saos-desktop): waybar, mako, fuzzel, gtk, qt6ct, terminator, Zed keymap/tasks, windy-skin, wetter, saos-frost, zed-Wrapper.
 - **Bleiben eigene Repos:** agent-tile, local-tile, update.logs, oskalizer, Qwen-sandbox-setup. `bootstrap.sh` (jetzt im Repo, läuft aus dem Klon) klont sie.
