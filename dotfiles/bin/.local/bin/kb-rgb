@@ -9,6 +9,8 @@ der Ton als Balken in Orangetönen, bei vollem Ausschlag bis in die F-Tasten. L�
 `kb-rgb ozk` macht alle Tasten aus; jede gedrückte Taste leuchtet 5 s in einer zufälligen Farbe. Läuft im Hintergrund weiter.
 `kb-rgb saos` lässt den SAOS-Verlauf (rot/pink/lila/blau wie in den Kacheln) schräg über die Tasten wandern. Läuft im Hintergrund weiter.
 `kb-rgb finger` färbt die Tasten nach Finger fürs 10-Finger-Schreiben auf WASD-Basis (Grundtasten hell).
+`kb-rgb feuer` Feuer wie Razer Chroma „Fire“: Flammen steigen von unten auf, in den SAOS-Farben (unten rot, oben blau). Läuft im Hintergrund weiter.
+`kb-rgb neon [RRGGBB]` wie pink, aber Grund neongrün (oder RRGGBB) und gedrückte Tasten in SAOS-Farben.
 `kb-rgb pink [RRGGBB]` wie ozk, aber alle Tasten leuchten schwach hellrosa (oder in RRGGBB) und eine gedrückte Taste behält ihre Farbe.
 Grabbt der oskalizer die Tastatur, kommt per evdev nichts an; er schickt die Tastencodes dann an OZK_SOCKET.
 Spricht das Razer-HID-Protokoll direkt über /dev/hidraw (Feature-Reports).
@@ -116,6 +118,35 @@ def saos(fd, speed=0.12):
         set_frame(fd, [[saos_color((col + row * 1.5) / 30 - shift) for col in range(COLS)]
                        for row in range(ROWS)], delay=0.002)
         time.sleep(0.03)
+
+
+# Feuer: Hitze je Taste, unten nachgelegt, steigt nach oben und kühlt ab (Doom-Fire auf 6x18)
+FEUER_FARBEN = [(0, 8, 60), (0, 50, 255), (130, 0, 255), (255, 0, 150), (255, 0, 30)]  # kalt -> heiß, SAOS-Farben voll gesättigt
+
+
+def feuer_farbe(hitze):
+    hitze = min(max(hitze, 0.0), 1.0) * (len(FEUER_FARBEN) - 1)
+    i = min(int(hitze), len(FEUER_FARBEN) - 2)
+    a, b = FEUER_FARBEN[i], FEUER_FARBEN[i + 1]
+    return tuple(int(x + (y - x) * (hitze - i)) for x, y in zip(a, b))
+
+
+def feuer(fd):
+    hitze = [[0.0] * COLS for _ in range(ROWS)]
+    zunge = [random.random() for _ in range(COLS)]  # Flammenstärke je Spalte, wandert langsam
+    while True:
+        zunge = [min(max(z + random.uniform(-0.1, 0.1), 0.0), 1.0) for z in zunge]
+        neu = [zeile[:] for zeile in hitze]
+        for col in range(COLS):  # Glut in der untersten Reihe flackert
+            neu[ROWS - 1][col] = 0.4 * hitze[ROWS - 1][col] + 0.6 * random.uniform(0.75, 1.0)
+        for row in range(ROWS - 2, -1, -1):  # jede Reihe holt Hitze von unten, leicht seitlich verweht
+            for col in range(COLS):
+                quelle = min(max(col + random.choice((-1, 0, 0, 1)), 0), COLS - 1)
+                ziel = hitze[row + 1][quelle] - random.uniform(0.03, 0.28) * (1.2 - zunge[col])
+                neu[row][col] = 0.3 * hitze[row][col] + 0.7 * ziel
+        hitze = neu
+        set_frame(fd, [[feuer_farbe(h) for h in zeile] for zeile in hitze], delay=0.002)
+        time.sleep(0.08)
 
 
 def stop_running_wave():
@@ -265,7 +296,15 @@ def pink(fd):
     ozk(fd, grund=grund, halten=True)
 
 
-def ozk(fd, grund=(0, 0, 0), halten=False):
+NEON_GRUND = (0x39, 0xff, 0x14)  # neongrün
+
+
+def neon(fd):
+    grund = hex_farbe(sys.argv[2]) if len(sys.argv) > 2 else NEON_GRUND  # optional: kb-rgb neon RRGGBB
+    ozk(fd, grund=grund, halten=True, farben=SAOS_COLORS)
+
+
+def ozk(fd, grund=(0, 0, 0), halten=False, farben=None):
     import evdev  # nur hier gebraucht
     tasten = ozk_tasten()
     geraete = []
@@ -295,7 +334,7 @@ def ozk(fd, grund=(0, 0, 0), halten=False):
 
     signal.signal(signal.SIGTERM, beenden)
     try:
-        ozk_schleife(fd, tasten, geraete, sock, grund, halten)
+        ozk_schleife(fd, tasten, geraete, sock, grund, halten, farben)
     finally:
         sock.close()
         try:  # nur den eigenen: ein neu gestartetes kb-rgb hat evtl. schon einen neuen gebunden
@@ -305,7 +344,7 @@ def ozk(fd, grund=(0, 0, 0), halten=False):
             pass
 
 
-def ozk_schleife(fd, tasten, geraete, sock, grund, halten):
+def ozk_schleife(fd, tasten, geraete, sock, grund, halten, farben=None):
     import evdev
     an = {}  # (Zeile, Spalte) -> (Farbe, Zeitpunkt)
     aus = [[grund] * COLS for _ in range(ROWS)]
@@ -324,7 +363,8 @@ def ozk_schleife(fd, tasten, geraete, sock, grund, halten):
                 pass  # Tastatur kurz weg; select meldet sie weiter, bis sie zurück ist
         for code in codes:
             if code in tasten:
-                farbe = tuple(int(c * 255) for c in colorsys.hsv_to_rgb(random.random(), 1.0, 1.0))
+                farbe = (random.choice(farben) if farben
+                         else tuple(int(c * 255) for c in colorsys.hsv_to_rgb(random.random(), 1.0, 1.0)))
                 an[tasten[code]] = (farbe, jetzt)
         bild = [zeile[:] for zeile in aus]
         for pos, (farbe, seit) in list(an.items()):
@@ -340,20 +380,21 @@ def ozk_schleife(fd, tasten, geraete, sock, grund, halten):
         set_frame(fd, bild, delay=0.002)
 
 
-MODES = {"bunt": bunt, "wave": wave, "farbe": farbe, "viz": viz, "ozk": ozk, "pink": pink, "finger": finger, "saos": saos}
+MODES = {"bunt": bunt, "wave": wave, "farbe": farbe, "viz": viz, "ozk": ozk, "pink": pink, "finger": finger, "saos": saos,
+         "feuer": feuer, "neon": neon}
 
 if __name__ == "__main__":
     name = os.path.basename(sys.argv[0])
     mode = name[3:] if name.startswith("kb-") and name[3:] in MODES else (sys.argv[1] if len(sys.argv) > 1 else "")
     if mode not in MODES:
         sys.exit(f"Aufruf: kb-rgb {'|'.join(MODES)}")
-    if mode == "farbe" or (mode == "pink" and len(sys.argv) > 2):
+    if mode == "farbe" or (mode in ("pink", "neon") and len(sys.argv) > 2):
         try:
             hex_farbe(sys.argv[2] if len(sys.argv) > 2 else "")
         except ValueError:
             sys.exit("Aufruf: kb-rgb farbe RRGGBB")
     stop_running_wave()
-    if mode in ("wave", "viz", "ozk", "pink", "saos") and os.fork():
+    if mode in ("wave", "viz", "ozk", "pink", "saos", "feuer", "neon") and os.fork():
         sys.exit(0)  # Welle läuft im Hintergrund weiter
     fd = os.open(find_device(), os.O_RDWR)
     try:

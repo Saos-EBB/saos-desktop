@@ -8,8 +8,9 @@ RGB="$HOME/.local/bin/kb-rgb"
 STAND="$XDG_RUNTIME_DIR/saos-kb-modus"
 
 # name:hex (ohne hex = Effekt von kb-rgb)
-MODI=(saos: pink: bunt: viz: ozk: finger: blau:6ebeff "weiß:ffffff" aus:000000)
-PINK_GRUND=550000  # Startfarbe für Modus 1
+MODI=(saos: pink: bunt: viz: ozk: finger: feuer: neon: aus:000000)
+PINK_GRUND=550000  # Startfarbe für Modus pink
+NEON_GRUND=39ff14  # Startfarbe für Modus neon (neongrün)
 
 verbunden() { grep -qs 'HID_ID=0003:00001532:00000A24' /sys/class/hidraw/hidraw*/device/uevent; }
 
@@ -42,6 +43,12 @@ anzeigen() {
             printf '\e[38;2;%d;%d;%dm█' "0x${f:0:2}" "0x${f:2:2}" "0x${f:4:2}"
           done
           printf '%s %s10 finger, wasd%s' "$AUS" "$GRAU" "$AUS" ;;
+        feuer)
+          for f in ff3c50 ff5fa2 a05aff 4d8dff; do
+            printf '\e[38;2;%d;%d;%dm█' "0x${f:0:2}" "0x${f:2:2}" "0x${f:4:2}"
+          done
+          printf '%s %sflammen von unten%s' "$AUS" "$GRAU" "$AUS" ;;
+        neon) feld $NEON_GRUND; printf ' %stasten in saos-farben%s' "$GRAU" "$AUS" ;;
         aus)  printf '%sdunkel%s' "$GRAU" "$AUS" ;;
         *)    feld "$hex" ;;
       esac
@@ -81,6 +88,7 @@ while true; do
       [ -z "$m" ] && continue
       if [ -n "$hex" ]; then setzen "${m%%:*}" farbe "$hex"
       elif [ "${m%%:*}" = pink ]; then setzen pink pink "$PINK_GRUND"
+      elif [ "${m%%:*}" = neon ]; then setzen neon neon "$NEON_GRUND"
       else setzen "${m%%:*}" "${m%%:*}"; fi ;;
   esac
 done
