@@ -2,7 +2,8 @@
 # Apps
 Meta+Enter | kitty (hinspringen / durchschalten)
 Meta+B | Brave
-Meta+Z | Emacs
+Meta+Z | Zed
+Meta+Shift+Z | Emacs
 Meta+N | Midnight Commander
 Meta+Shift+Taste | gleiche App, neues Fenster
 Meta+Y / Meta+Shift+Y | YouTube / YT lokal
