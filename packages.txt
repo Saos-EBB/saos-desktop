@@ -46,7 +46,7 @@ wf-recorder               # fedora | Bildschirmaufnahme (saos-rec)
 playerctl                 # fedora | Medientasten -> MPRIS (YT-Kachel, mpv)
 libnotify                 # fedora | notify-send (Skripte melden sich, Anzeige macht Quickshell)
 hyprsunset                # COPR sdegler/hyprland | Wärme/Gamma der Bildmodi (Meta+F9..F12)
-# + alles, was saos-desktop / hyperland-tiles- brauchen -> Claude Code liest die Repos aus
+# + alles, was apps/ und dotfiles/ in diesem Repo brauchen
 
 ## --- Apps ---------------------------------------------------------
 brave-browser             # Brave-RPM-Repo | Browser für beide User

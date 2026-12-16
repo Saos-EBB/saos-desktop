@@ -2,6 +2,15 @@
 
 Ergänzt `HANDOFF-fedora45-setup.md`. Neueste oben.
 
+## 2026-12-16 – Umzug: ein Repo
+
+- **Alles in hyperland-new** (Ordner `~/dev/hyperland-new`, vorher `~/dev/fedora-setup`). Aufgelöst: `saos-desktop` und `hyperland-tiles-`; beide auf GitHub unverändert, lokal entfernt. Deren Doku liegt unter `docs/history/`.
+- **apps/yt-skin + apps/yt-lokal** aus saos-desktop übernommen (die einzigen dort noch live genutzten Teile). `saos-ytl`, `saos-ytl-liste`, `saos-yt-offline` finden `apps/` relativ zum Repo. yt-skin hat einen festen `key` → die Erweiterungs-ID bleibt bei jedem Umbenennen gleich.
+- **Verworfen** (bleibt nur auf GitHub in saos-desktop): waybar, mako, fuzzel, gtk, qt6ct, terminator, Zed keymap/tasks, windy-skin, wetter, saos-frost, zed-Wrapper.
+- **Bleiben eigene Repos:** agent-tile, local-tile, update.logs, oskalizer, Qwen-sandbox-setup. `bootstrap.sh` (jetzt im Repo, läuft aus dem Klon) klont sie.
+- **oskalizer-Wrapper** `dotfiles/bin/.local/bin/oskalizer` für Meta+O.
+- **stow mit `--ignore=__pycache__`**, sonst landen pyc-Links in `~/.local/bin/__pycache__`.
+
 ## 2026-12-13
 
 - **Kacheln/Skripte übernehmen:** alles aus der Liste außer Wetter/Windy (inkl. `apps/windy-skin`, `saos-windy`) und `saos-frost`. swaybg kommt mit (Wallpaper). fuzzel, mako und waybar kommen nicht mit (Leiste + Benachrichtigungen macht Quickshell). Meta+Space bleibt frei.
