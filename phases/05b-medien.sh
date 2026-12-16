@@ -16,7 +16,7 @@ fi
 rpm -q ffmpeg >/dev/null && ok "ffmpeg aus RPM Fusion"
 
 info "05b – Standard-Apps (als $SETUP_USER)"
-sudo -u "$SETUP_USER" -H bash -c 'source "$1/lib/user.sh"; verlinke mime; update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true' _ "$REPO"
+sudo -u "$SETUP_USER" -H bash -c 'source "$1/lib/user.sh"; verlinke mime portal; update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true' _ "$REPO"
 ok "Video/Audio → mpv, Bilder → imv, PDF/Web → Brave, Ordner → mc"
 
 info "05b fertig"

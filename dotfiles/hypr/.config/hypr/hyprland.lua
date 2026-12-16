@@ -191,6 +191,8 @@ hl.on("monitor.removed", function () laptop_pruefen(); hl.exec_cmd(hintergrund) 
 -- UMGEBUNG --
 -----------------
 
+hl.env("GTK_USE_PORTAL", "1")      -- GTK3-Apps: Öffnen/Speichern über das Portal (= saos-files)
+hl.env("GDK_DEBUG", "portals")     -- GTK4-Apps: dasselbe
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
 
@@ -284,7 +286,7 @@ local apps = {
     { key = "B",      class = "^brave-browser$",            cmd = "brave-browser" },
     { key = "Z",      class = "^dev\\.zed\\.Zed$",            cmd = "zed", neu = false },  -- Meta+Z: Zed (seit 16.12.)
     { key = "SHIFT + Z", class = "^emacs$",                 cmd = "emacs", neu = false },  -- Meta+Shift+Z: Emacs
-    { key = "N",      class = "^saos-files$",               cmd = "kitty --class saos-files " .. os.getenv("HOME") .. "/.local/bin/saos-files" },
+    { key = "N",      class = "^saos-files$",               cmd = os.getenv("HOME") .. "/.local/bin/saos-files" },
 }
 for _, a in ipairs(apps) do
     hl.bind(mod .. " + " .. a.key,             hl.dsp.exec_cmd(app .. " '" .. a.class .. "' " .. a.cmd))
@@ -477,6 +479,15 @@ hl.window_rule({
     float  = true,
     center = true,
     size   = { 960, 480 },
+})
+
+-- Öffnen/Speichern-Dialog aller Apps (saos-files --portal): zentriertes Float
+hl.window_rule({
+    name  = "saos-files-dialog",
+    match = { class = "^saos-files-dialog$" },
+    float  = true,
+    center = true,
+    size   = { 1100, 700 },
 })
 
 -- Todos (todo.py, Meta+ß): zentriertes Float

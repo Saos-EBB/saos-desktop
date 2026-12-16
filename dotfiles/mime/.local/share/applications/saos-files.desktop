@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=SAOS Files
-Comment=SAOS-Datei-Explorer im kitty-Fenster (Ordner öffnen)
-Exec=kitty --class saos-files /home/USER/.local/bin/saos-files %f
+Comment=SAOS-Datei-Explorer (Ordner öffnen)
+Exec=/home/USER/.local/bin/saos-files %f
 Terminal=false
 MimeType=inode/directory;
 NoDisplay=true

@@ -1,44 +1,62 @@
 #!/usr/bin/env python3
-# SAOS Files – Datei-Explorer im SAOS-Look (Verlauf rot → pink → lila → blau).
-# Links Liste, rechts Vorschau. Löschen nur in den Papierkorb (gio trash), Einfügen überschreibt nie.
-# Aufruf: saos-files [ORDNER|DATEI]  (läuft in kitty --class saos-files, Meta+N)
+# SAOS Files – Datei-Explorer als GTK4-Fenster im SAOS-Look (Verlauf rot → pink → lila → blau).
+# Maus + die alten Tasten (j/k, ↵, ←, /, ., ␣, y/x/p, r, n, d, q …). Löschen nur in den Papierkorb,
+# Einfügen überschreibt nie („name (2)“).
+#
+# Aufruf:
+#   saos-files [ORDNER|DATEI|file://…]   Explorer (Meta+N, Ordner-Handler)
+#   saos-files --portal                  Öffnen/Speichern-Dialog für alle Apps
+#                                        (xdg-desktop-portal FileChooser, D-Bus-aktiviert)
+import fnmatch
 import os
-import select
 import shutil
-import signal
 import stat
 import subprocess
 import sys
-import termios
+import threading
 import time
-import tty
-import unicodedata
 from pathlib import Path
+from urllib.parse import quote, unquote, urlparse
 
-# ── Farben (SAOS-Tokens) ────────────────────────────────────────────────
+PORTAL = "--portal" in sys.argv[1:]
+if PORTAL:
+    # Der Portal-Dienst darf selbst keine Portale fragen (GTK holt sonst beim Start die Settings
+    # über xdg-desktop-portal, das gerade auf uns wartet → Hänger bis zum Timeout).
+    os.environ["GDK_DEBUG"] = "no-portals"
+    os.environ.pop("GTK_USE_PORTAL", None)
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Pango", "1.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402
+
+# ── Farben (SAOS-Tokens, wie die TUI-Version) ───────────────────────────
 STOPS = [(255, 60, 80), (255, 95, 162), (160, 90, 255), (77, 141, 255)]
 LILA = (160, 90, 255)
 PINK = (255, 95, 162)
 ROT = (255, 60, 80)
+BLAU = (77, 141, 255)
 TEXT = (230, 230, 234)
 SANFT = (180, 180, 188)
 GRAU = (138, 138, 148)
 TINTE = (42, 42, 48)
 AUSWAHL_BG = (26, 22, 36)
-AUS = "\x1b[0m"
-FETT = "\x1b[1m"
+HOVER_BG = (20, 18, 26)
+HG = (11, 11, 13)
+SCHRIFT = "JetBrains Mono"
+GROESSE_PT = 11
 
 
-def fg(c):
-    return f"\x1b[38;2;{c[0]};{c[1]};{c[2]}m"
-
-
-def bg(c):
-    return f"\x1b[48;2;{c[0]};{c[1]};{c[2]}m"
+def hexf(c):
+    return "#%02x%02x%02x" % c
 
 
 def vfarbe(t):
-    """Farbe an Stelle t (0..1) im Verlauf."""
     t = min(max(t, 0.0), 1.0)
     n = len(STOPS) - 1
     i = min(int(t * n), n - 1)
@@ -47,42 +65,84 @@ def vfarbe(t):
     return tuple(int(a[k] + (b[k] - a[k]) * f) for k in range(3))
 
 
-def verlauf(s, von=0.0, bis=1.0):
+def esc(s):
+    return GLib.markup_escape_text(s)
+
+
+def verlauf(s, von=0.0, bis=1.0, fett=False):
+    """Pango-Markup: jedes Zeichen im Verlauf."""
     n = len(s)
-    out = []
-    for i, ch in enumerate(s):
-        out.append(fg(vfarbe(von + (bis - von) * i / max(n - 1, 1))) + ch)
-    return "".join(out)
+    teile = [f'<span foreground="{hexf(vfarbe(von + (bis - von) * i / max(n - 1, 1)))}">{esc(ch)}</span>'
+             for i, ch in enumerate(s)]
+    out = "".join(teile)
+    return f"<b>{out}</b>" if fett else out
 
 
-# ── Textbreite (Umlaute, Emoji, CJK) ────────────────────────────────────
-def zbreite(ch):
-    if unicodedata.combining(ch):
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+def farbig(s, c, fett=False):
+    s = f'<span foreground="{hexf(c)}">{esc(s)}</span>'
+    return f"<b>{s}</b>" if fett else s
 
 
-def breite(s):
-    return sum(zbreite(c) for c in s)
+CSS = f"""
+window.saos, window.saos * {{ font-family: "{SCHRIFT}"; }}
+window.saos {{ background: {hexf(HG)}; color: {hexf(TEXT)}; font-size: {GROESSE_PT}pt; }}
+window.saos .rumpf {{ padding: 12px 16px 10px 16px; }}
+.linie {{ min-height: 1px; background-image: linear-gradient(to right, #ff3c50, #ff5fa2, #a05aff, #4d8dff); }}
+.trenner {{ min-width: 1px; background: {hexf(TINTE)}; }}
+paned > separator {{ min-width: 1px; background: none; background-color: {hexf(TINTE)}; border: none;
+  box-shadow: none; margin: 0 6px; padding: 0; -gtk-icon-source: none; }}
+button.flach, button.krume, button.ort, button.taste {{
+  background: none; border: none; box-shadow: none; outline: none;
+  padding: 1px 4px; min-height: 0; min-width: 0; border-radius: 0; color: {hexf(TEXT)};
+}}
+button.krume {{ color: {hexf(SANFT)}; padding: 1px 2px; }}
+button.krume.letzte {{ color: {hexf(TEXT)}; font-weight: bold; }}
+button.krume:hover, button.ort:hover, button.taste:hover {{ background: {hexf(HOVER_BG)}; color: {hexf(TEXT)}; }}
+.grau {{ color: {hexf(GRAU)}; }}
+.sanft {{ color: {hexf(SANFT)}; }}
+.lila {{ color: {hexf(LILA)}; }}
+.pink {{ color: {hexf(PINK)}; }}
+.rot  {{ color: {hexf(ROT)}; }}
+.kopf-titel {{ font-weight: bold; }}
+.seite {{ padding-right: 4px; }}
+.seite-titel {{ color: {hexf(GRAU)}; font-size: 0.85em; padding: 10px 4px 2px 4px; }}
+button.ort {{ padding: 3px 6px; }}
+button.ort label {{ color: {hexf(SANFT)}; }}
+button.ort.aktiv {{ background: {hexf(AUSWAHL_BG)}; }}
+button.ort.aktiv label {{ color: {hexf(LILA)}; font-weight: bold; }}
+entry, dropdown button, .eingabe {{
+  background: {hexf(AUSWAHL_BG)}; color: {hexf(TEXT)}; border: 1px solid {hexf(TINTE)};
+  border-radius: 0; box-shadow: none; outline: none; min-height: 0; padding: 3px 6px;
+}}
+entry:focus-within {{ border-color: {hexf(LILA)}; }}
+entry > text {{ background: none; border: none; padding: 0; }}
+entry selection, text selection {{ background: {hexf(LILA)}; color: {hexf(HG)}; }}
+button.knopf {{
+  background: {hexf(AUSWAHL_BG)}; color: {hexf(TEXT)}; border: 1px solid {hexf(TINTE)};
+  border-radius: 0; box-shadow: none; padding: 3px 14px; min-height: 0;
+}}
+button.knopf:hover {{ border-color: {hexf(LILA)}; }}
+button.knopf.haupt {{ border-color: {hexf(LILA)}; color: {hexf(LILA)}; font-weight: bold; }}
+button.knopf.haupt:hover {{ background: #241c34; }}
+button.knopf.gefahr {{ border-color: {hexf(ROT)}; color: {hexf(ROT)}; font-weight: bold; }}
+popover > contents, popover > arrow {{
+  background: #131217; color: {hexf(TEXT)}; border: 1px solid {hexf(LILA)}; border-radius: 0; box-shadow: none;
+}}
+popover modelbutton {{ border-radius: 0; padding: 4px 10px; min-height: 0; }}
+popover modelbutton:hover {{ background: {hexf(AUSWAHL_BG)}; color: {hexf(LILA)}; }}
+popover separator {{ background: {hexf(TINTE)}; }}
+popover listview row:hover, popover listview row:selected {{ background: {hexf(AUSWAHL_BG)}; color: {hexf(LILA)}; }}
+scrollbar {{ background: none; }}
+flowboxchild {{ padding: 0; }}
+.titel-leer {{ min-height: 0; }}
+scrollbar slider {{ background: {hexf(TINTE)}; min-width: 4px; border-radius: 0; }}
+"""
 
-
-def kuerzen(s, w):
-    """Auf w Spalten kürzen (mit …) und auffüllen."""
-    if w <= 0:
-        return ""
-    if breite(s) <= w:
-        return s + " " * (w - breite(s))
-    out, b = [], 0
-    for ch in s:
-        if b + zbreite(ch) > w - 1:
-            break
-        out.append(ch)
-        b += zbreite(ch)
-    return "".join(out) + "…" + " " * (w - 1 - b)
+# ── Hilfen ──────────────────────────────────────────────────────────────
 
 
 def sauber(s):
-    """Steuerzeichen raus (Dateinamen und Vorschau dürfen das Terminal nicht steuern)."""
+    """Steuerzeichen raus (Dateinamen und Vorschau dürfen nichts steuern)."""
     return "".join(c if c.isprintable() else "?" for c in s)
 
 
@@ -106,7 +166,36 @@ def natkey(name):
     return teile
 
 
-# ── Einträge ────────────────────────────────────────────────────────────
+def kurzpfad(p):
+    p, home = str(p), str(Path.home())
+    if p == home or p.startswith(home + "/"):
+        return "~" + p[len(home):]
+    return p
+
+
+def eindeutig(ziel):
+    """name (2).ext, falls es ziel schon gibt – nie überschreiben."""
+    if not ziel.exists() and not ziel.is_symlink():
+        return ziel
+    stamm, end = (ziel.name, "") if ziel.is_dir() else (ziel.stem, ziel.suffix)
+    i = 2
+    while True:
+        k = ziel.with_name(f"{stamm} ({i}){end}")
+        if not k.exists() and not k.is_symlink():
+            return k
+        i += 1
+
+
+def pfad_aus(arg):
+    if arg.startswith("file://"):
+        return unquote(urlparse(arg).path)
+    return arg
+
+
+def uri(p):
+    return "file://" + quote(str(p))
+
+
 class Eintrag:
     __slots__ = ("name", "pfad", "ordner", "link", "kaputt", "groesse", "mtime", "modus")
 
@@ -139,156 +228,966 @@ def lesen(ordner, versteckt):
             liste.append(Eintrag(ordner / n))
         except OSError:
             pass
-    liste.sort(key=lambda e: (not e.ordner, natkey(e.name)))
     return liste, None
 
 
-def eindeutig(ziel):
-    """name (2).ext, falls es ziel schon gibt – nie überschreiben."""
-    if not ziel.exists() and not ziel.is_symlink():
-        return ziel
-    stamm, end = (ziel.name, "") if ziel.is_dir() else (ziel.stem, ziel.suffix)
-    i = 2
-    while True:
-        k = ziel.with_name(f"{stamm} ({i}){end}")
-        if not k.exists() and not k.is_symlink():
-            return k
-        i += 1
+def passt(name, filt):
+    """Portal-Filter: [(typ, muster)] mit typ 0 = Glob, 1 = MIME."""
+    if not filt:
+        return True
+    ct = None
+    for typ, muster in filt:
+        if typ == 0:
+            if fnmatch.fnmatch(name.lower(), muster.lower()):
+                return True
+        else:
+            if ct is None:
+                ct, _ = Gio.content_type_guess(name, None)
+            mt = Gio.content_type_from_mime_type(muster) or muster
+            if muster in ("*", "*/*") or Gio.content_type_is_a(ct, mt) or \
+                    (muster.endswith("/*") and (Gio.content_type_get_mime_type(ct) or "").startswith(muster[:-1])):
+                return True
+    return False
 
 
-# ── Terminal ────────────────────────────────────────────────────────────
-class Term:
-    def __init__(self):
-        self.fd = sys.stdin.fileno()
-        self.alt = termios.tcgetattr(self.fd)
-        self.neu_gross = True
-        self.puffer = ""
-        signal.signal(signal.SIGWINCH, self._winch)
+# ── Orte / Lesezeichen ──────────────────────────────────────────────────
+LZ_DATEI = Path(GLib.get_user_config_dir()) / "saos-files" / "lesezeichen"
 
-    def _winch(self, *_):
-        self.neu_gross = True
 
-    def an(self):
-        tty.setraw(self.fd)
-        self.schreib("\x1b[?1049h\x1b[?25l\x1b[?7l")
+def lesezeichen_laden():
+    try:
+        return [Path(z) for z in LZ_DATEI.read_text().splitlines() if z.strip()]
+    except OSError:
+        return []
 
-    def aus(self):
-        self.schreib("\x1b[?7h\x1b[?25h\x1b[?1049l")
-        termios.tcsetattr(self.fd, termios.TCSADRAIN, self.alt)
 
-    def schreib(self, s):
-        os.write(sys.stdout.fileno(), s.encode("utf-8", "replace"))
+def lesezeichen_speichern(liste):
+    LZ_DATEI.parent.mkdir(parents=True, exist_ok=True)
+    LZ_DATEI.write_text("".join(f"{p}\n" for p in liste))
 
-    def groesse(self):
-        s = shutil.get_terminal_size((80, 24))
-        return s.columns, s.lines
 
-    SEQ = {
-        "[A": "up", "[B": "down", "[C": "right", "[D": "left",
-        "OA": "up", "OB": "down", "OC": "right", "OD": "left",
-        "[5~": "pgup", "[6~": "pgdn", "[H": "home", "[F": "end",
-        "[1~": "home", "[4~": "end", "OH": "home", "OF": "end", "[3~": "del",
-    }
-    STEUER = {"\r": "enter", "\n": "enter", "\x7f": "bs", "\x08": "bs", "\x03": "ctrl-c",
-              "\x15": "ctrl-u", "\t": "tab"}
+def orte():
+    home = Path.home()
+    out = [("~ home", home)]
+    for name, sd in (("Schreibtisch", GLib.UserDirectory.DIRECTORY_DESKTOP),
+                     ("Downloads", GLib.UserDirectory.DIRECTORY_DOWNLOAD),
+                     ("Dokumente", GLib.UserDirectory.DIRECTORY_DOCUMENTS),
+                     ("Bilder", GLib.UserDirectory.DIRECTORY_PICTURES),
+                     ("Musik", GLib.UserDirectory.DIRECTORY_MUSIC),
+                     ("Videos", GLib.UserDirectory.DIRECTORY_VIDEOS)):
+        p = GLib.get_user_special_dir(sd)
+        if p and Path(p).is_dir() and Path(p) != home:
+            out.append((name, Path(p)))
+    if (home / "dev").is_dir():
+        out.append(("dev", home / "dev"))
+    out.append(("/ system", Path("/")))
+    papierkorb = Path(GLib.get_user_data_dir()) / "Trash" / "files"
+    if papierkorb.is_dir():
+        out.append(("papierkorb", papierkorb))
+    return out
 
-    def taste(self, timeout=None):
-        """Eine Taste als Name ('up', 'enter', 'esc', …) oder ein Zeichen. None bei Timeout.
-        Mehrere Zeichen auf einmal (Paste, schnelles Tippen) werden einzeln geliefert."""
-        if not self.puffer:
+
+def laufwerke():
+    out = []
+    for m in Gio.VolumeMonitor.get().get_mounts():
+        r = m.get_root()
+        p = r.get_path() if r else None
+        if p and Path(p).is_dir():
+            out.append((m.get_name(), Path(p)))
+    return out
+
+
+# ── Zeichnen über Gtk.Snapshot (kein pycairo nötig) ──────────────────────
+def rgba(c):
+    r = Gdk.RGBA()
+    r.red, r.green, r.blue, r.alpha = c[0] / 255, c[1] / 255, c[2] / 255, 1.0
+    return r
+
+
+def rechteck(x, y, w, h):
+    return Graphene.Rect().init(x, y, w, h)
+
+
+class Maler:
+    def __init__(self, widget, snap):
+        self.w, self.s = widget, snap
+
+    def layout(self):
+        return self.w.create_pango_layout(None)
+
+    def zeige(self, layout, x, y):
+        self.s.save()
+        self.s.translate(Graphene.Point().init(x, y))
+        self.s.append_layout(layout, rgba(TEXT))
+        self.s.restore()
+
+    def flaeche(self, farbe, x, y, w, h):
+        self.s.append_color(rgba(farbe), rechteck(x, y, w, h))
+
+    def verlauf_senkrecht(self, x, y, w, h):
+        stops = []
+        for t, c in zip((0, 0.33, 0.66, 1), STOPS):
+            st = Gsk.ColorStop()
+            st.offset, st.color = t, rgba(c)
+            stops.append(st)
+        self.s.append_linear_gradient(rechteck(x, y, w, h), Graphene.Point().init(x, y),
+                                      Graphene.Point().init(x, y + h), stops)
+
+    def bild(self, textur, x, y, w, h):
+        self.s.append_texture(textur, rechteck(x, y, w, h))
+
+
+# ── Liste (selbst gezeichnet, wie die TUI) ──────────────────────────────
+class Liste(Gtk.Widget):
+    """Dateiliste: Kopfzeile mit Sortierung, Zeilen mit ▶/●, Verlauf für die Auswahl,
+    eigener Scrollbalken. Die Daten hält das Fenster (self.f)."""
+
+    SB = 10  # Breite der Scrollbalken-Zone
+
+    def __init__(self, fenster):
+        super().__init__()
+        self.f = fenster
+        self.set_focusable(True)
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.zh = 24      # Zeilenhöhe, wird aus der Schrift berechnet
+        self.kh = 26      # Kopfhöhe
+        self.hover = -1
+        self.scroll_rest = 0.0
+        self.sb_zug = None
+
+        k = Gtk.GestureClick(button=0)
+        k.connect("pressed", self.gedrueckt)
+        self.add_controller(k)
+        bew = Gtk.EventControllerMotion()
+        bew.connect("motion", self.bewegt)
+        bew.connect("leave", lambda *_: self._hover(-1))
+        self.add_controller(bew)
+        sc = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        sc.connect("scroll", self.gescrollt)
+        self.add_controller(sc)
+        zug = Gtk.GestureDrag()
+        zug.connect("drag-begin", self.sb_anfang)
+        zug.connect("drag-update", self.sb_zug_upd)
+        zug.connect("drag-end", lambda *_: setattr(self, "sb_zug", None))
+        self.add_controller(zug)
+        # Drag & Drop raus
+        ds = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        ds.connect("prepare", self.dnd_vorbereiten)
+        ds.connect("drag-begin", self.dnd_anfang)
+        self.add_controller(ds)
+        # … und rein
+        dt = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        dt.connect("drop", self.dnd_rein)
+        dt.connect("motion", self.dnd_ueber)
+        dt.connect("leave", lambda *_: self._hover(-1))
+        self.add_controller(dt)
+        self.intern_zug = False
+
+    # Maße
+    def metrik(self):
+        lay = self.create_pango_layout("Ag")
+        lay.set_font_description(self.f.schrift)
+        _, h = lay.get_pixel_size()
+        self.zh = int(h * 1.55)
+        self.kh = int(h * 1.6)
+
+    def zeilen(self):
+        return max(1, (self.get_height() - self.kh) // self.zh)
+
+    def index_bei(self, y):
+        if y < self.kh:
+            return None
+        i = self.f.oben + int((y - self.kh) // self.zh)
+        return i if 0 <= i < len(self.f.liste) else -1
+
+    def spalten(self, w):
+        """x-Positionen: name_x, name_w, groesse_x(rechtsbündig bis), datum_x."""
+        rand, zw = 6, self.zeichen_w
+        datum_w = zw * 16 if w > zw * 60 else 0
+        dx = w - self.SB - datum_w - zw
+        grx = dx - zw * 3                     # rechter Rand der Größe
+        name_w = grx - zw * 9 - rand - zw * 2
+        return rand, name_w, grx, dx
+
+    # Zeichnen
+    def lay(self, cr, markup, w=None, ell=True):
+        l = cr.layout()
+        l.set_font_description(self.f.schrift)
+        l.set_markup(markup, -1)
+        if w is not None:
+            l.set_width(max(1, int(w)) * Pango.SCALE)
+            if ell:
+                l.set_ellipsize(Pango.EllipsizeMode.END)
+        return l
+
+    def do_snapshot(self, snap):
+        self.zeichnen(Maler(self, snap), self.get_width(), self.get_height())
+
+    def zeichnen(self, cr, w, h):
+        f = self.f
+        lay0 = self.lay(cr, "M")
+        self.zeichen_w = lay0.get_pixel_size()[0] or 8
+        th = lay0.get_pixel_size()[1]
+        nx, nw, grx, dx = self.spalten(w)
+        # Kopfzeile: Name / Größe / Geändert, Sortierung im Verlauf
+        pfeil = " ▾" if not f.sort_rueck else " ▴"
+        for titel, schl, x, rechts in (("name", "name", nx + self.zeichen_w * 2, None),
+                                       ("größe", "groesse", grx, True),
+                                       ("geändert", "datum", dx, False)):
+            if schl == "datum" and dx >= w - self.SB - self.zeichen_w:
+                continue
+            m = verlauf(titel + pfeil, 0, 0.6, True) if f.sort == schl else farbig(titel, GRAU)
+            l = self.lay(cr, m)
+            lw = l.get_pixel_size()[0]
+            cr.zeige(l, x - lw if rechts else x, (self.kh - th) / 2)
+        cr.flaeche(TINTE, 0, self.kh - 1, w - self.SB, 1)
+
+        n = self.zeilen()
+        f.sichtbar(n)
+        if not f.liste:
+            l = self.lay(cr, farbig("  " + ("kein Treffer" if f.filter else "leer"), GRAU))
+            cr.zeige(l, nx, self.kh + (self.zh - th) / 2)
+        for zi in range(n + 1):
+            i = f.oben + zi
+            if i >= len(f.liste):
+                break
+            e = f.liste[i]
+            y = self.kh + zi * self.zh
+            gew = i == f.wahl
+            mark = e.pfad in f.markiert
+            if gew or i == self.hover or (mark and not gew):
+                bgc = AUSWAHL_BG if gew else HOVER_BG
+                cr.flaeche(bgc, 0, y, w - self.SB, self.zh)
+            if gew and not f.liste_fokus():
+                # Fokus woanders (z. B. Namensfeld): Auswahl nur angedeutet
+                pass
+            vor = "▶ " if gew else "● " if mark else "  "
+            name = sauber(e.name) + ("/" if e.ordner else "") + (" →" if e.link else "")
+            if gew:
+                m = farbig(vor, LILA, True) + verlauf(name, fett=True)
+            else:
+                if mark:
+                    c = PINK
+                elif e.kaputt:
+                    c = ROT
+                elif e.name.startswith("."):
+                    c = GRAU
+                elif e.ordner:
+                    c = LILA
+                elif f.gefiltert(e):
+                    c = TINTE
+                else:
+                    c = TEXT
+                m = farbig(vor, PINK) + farbig(name, c, e.ordner)
+            l = self.lay(cr, m, nw + self.zeichen_w * 2)
+            ty = y + (self.zh - th) / 2
+            cr.zeige(l, nx, ty)
+            if not e.ordner:
+                l = self.lay(cr, farbig(groesse(e.groesse), SANFT if gew else GRAU))
+                cr.zeige(l, grx - l.get_pixel_size()[0], ty)
+            if dx < w - self.SB - self.zeichen_w:
+                l = self.lay(cr, farbig(time.strftime("%d.%m.%Y %H:%M", time.localtime(e.mtime)),
+                                        SANFT if gew else GRAU))
+                cr.zeige(l, dx, ty)
+        # Scrollbalken
+        gesamt = len(f.liste)
+        if gesamt > n:
+            hoehe = h - self.kh
+            dh = max(24, hoehe * n / gesamt)
+            dy = self.kh + (hoehe - dh) * f.oben / max(gesamt - n, 1)
+            cr.verlauf_senkrecht(w - 4, dy, 3, dh)
+
+    # Maus
+    def _hover(self, i):
+        if i != self.hover:
+            self.hover = i
+            self.queue_draw()
+
+    def bewegt(self, _c, x, y):
+        i = self.index_bei(y)
+        self._hover(i if i is not None else -1)
+
+    def gedrueckt(self, g, n, x, y):
+        f = self.f
+        self.grab_focus()
+        knopf = g.get_current_button()
+        mods = g.get_current_event_state()
+        if knopf == 8:
+            f.zurueck()
+            return
+        if knopf == 9:
+            f.vor()
+            return
+        if x >= self.get_width() - self.SB:
+            return
+        i = self.index_bei(y)
+        if i is None:  # Kopfzeile: Sortierung
+            if knopf == 1:
+                nx, nw, grx, dx = self.spalten(self.get_width())
+                schl = "datum" if x >= dx - self.zeichen_w else "groesse" if x >= grx - self.zeichen_w * 9 else "name"
+                f.sortieren(schl)
+            return
+        if knopf == 3:
+            if i >= 0:
+                if f.liste[i].pfad not in f.markiert:
+                    f.markiert.clear()
+                f.wahl = i
+            f.menue(self, x, y, auf_eintrag=i >= 0)
+            f.neu_zeichnen()
+            return
+        if knopf == 2 and i >= 0:  # Mitte: Ordner in neuem Fenster
+            e = f.liste[i]
+            if e.ordner and not f.chooser:
+                starte([sys.executable, os.path.abspath(__file__), str(e.pfad)])
+            return
+        if knopf != 1:
+            return
+        if i < 0:
+            f.markiert.clear()
+            f.neu_zeichnen()
+            return
+        ctrl = mods & Gdk.ModifierType.CONTROL_MASK
+        shift = mods & Gdk.ModifierType.SHIFT_MASK
+        if ctrl:
+            f.markiert ^= {f.liste[i].pfad}
+            f.anker = i
+        elif shift:
+            a = f.anker if f.anker is not None else f.wahl
+            for k in range(min(a, i), max(a, i) + 1):
+                f.markiert.add(f.liste[k].pfad)
+        else:
+            if n == 1:
+                f.markiert.clear()
+            f.anker = i
+        f.wahl = i
+        f.auswahl_geaendert()
+        if n == 2 and not ctrl and not shift:
+            f.oeffnen()
+
+    def gescrollt(self, _c, dx, dy):
+        self.scroll_rest += dy * 3
+        schritt = int(self.scroll_rest)
+        if schritt:
+            self.scroll_rest -= schritt
+            f = self.f
+            f.oben = max(0, min(f.oben + schritt, max(len(f.liste) - self.zeilen(), 0)))
+            f.scroll_frei = True
+            self.queue_draw()
+        return True
+
+    def sb_anfang(self, g, x, y):
+        if x >= self.get_width() - self.SB and len(self.f.liste) > self.zeilen():
+            self.sb_zug = y
+            self.sb_setzen(y)
+        else:
+            self.sb_zug = None
+
+    def sb_zug_upd(self, g, ox, oy):
+        if self.sb_zug is not None:
+            self.sb_setzen(self.sb_zug + oy)
+
+    def sb_setzen(self, y):
+        f = self.f
+        n = self.zeilen()
+        t = (y - self.kh) / max(self.get_height() - self.kh, 1)
+        f.oben = int(max(0, min(t, 1)) * max(len(f.liste) - n, 0))
+        f.scroll_frei = True
+        self.queue_draw()
+
+    # Drag & Drop
+    def dnd_vorbereiten(self, src, x, y):
+        if x >= self.get_width() - self.SB:
+            return None
+        i = self.index_bei(y)
+        if i is None or i < 0:
+            return None
+        f = self.f
+        e = f.liste[i]
+        pfade = sorted(f.markiert, key=lambda p: natkey(p.name)) if e.pfad in f.markiert else [e.pfad]
+        dateien = [Gio.File.new_for_path(str(p)) for p in pfade]
+        fl = Gdk.FileList.new_from_array(dateien)
+        uris = "".join(uri(p) + "\r\n" for p in pfade).encode()
+        return Gdk.ContentProvider.new_union([
+            Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, fl)),
+            Gdk.ContentProvider.new_for_bytes("text/uri-list", GLib.Bytes.new(uris)),
+        ])
+
+    def dnd_anfang(self, src, drag):
+        self.intern_zug = True
+        drag.connect("dnd-finished", lambda *_: setattr(self, "intern_zug", False))
+        drag.connect("cancel", lambda *_: setattr(self, "intern_zug", False))
+        icon = Gtk.DragIcon.get_for_drag(drag)
+        lab = Gtk.Label()
+        n = len(self.f.markiert) or 1
+        lab.set_markup(verlauf(f" {n} {'Eintrag' if n == 1 else 'Einträge'} ", fett=True))
+        icon.set_child(lab)
+
+    def dnd_ueber(self, dt, x, y):
+        i = self.index_bei(y)
+        if i is not None and i >= 0 and self.f.liste[i].ordner:
+            self._hover(i)
+        else:
+            self._hover(-1)
+        return Gdk.DragAction.MOVE if self.intern_zug else Gdk.DragAction.COPY
+
+    def dnd_rein(self, dt, wert, x, y):
+        quellen = [Path(g.get_path()) for g in wert.get_files() if g.get_path()]
+        if not quellen:
+            return False
+        f = self.f
+        i = self.index_bei(y)
+        ziel = f.liste[i].pfad if i is not None and i >= 0 and f.liste[i].ordner else f.ordner
+        intern = self.intern_zug
+        if intern and all(q.parent == ziel for q in quellen):
+            return False
+        f.uebertragen(quellen, ziel, verschieben=intern)
+        self._hover(-1)
+        return True
+
+
+# ── Vorschau ────────────────────────────────────────────────────────────
+class Vorschau(Gtk.Widget):
+    def __init__(self, fenster):
+        super().__init__()
+        self.f = fenster
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.cache = (None, None)
+        self.bild = (None, None)
+
+    def inhalt(self, e, zeilen):
+        key = (e.pfad, e.mtime, zeilen, self.f.versteckt)
+        if self.cache[0] == key:
+            return self.cache[1]
+        out = self._inhalt(e, zeilen)
+        self.cache = (key, out)
+        return out
+
+    def _inhalt(self, e, zeilen):
+        """Liste von (markup) oder ("bild", pixbuf)."""
+        if e.kaputt:
             try:
-                r, _, _ = select.select([self.fd], [], [], timeout)
-            except InterruptedError:
-                return None
-            if not r:
-                return None
-            b = os.read(self.fd, 4096)
-            if b == b"\x1b":
-                # Esc allein oder Anfang einer Sequenz, die noch kommt
-                r, _, _ = select.select([self.fd], [], [], 0.03)
-                if r:
-                    b += os.read(self.fd, 4096)
-            self.puffer = b.decode("utf-8", "replace")
-        s = self.puffer
-        if s[0] == "\x1b":
-            if len(s) > 1 and s[1] == "[":
-                i = 2
-                while i < len(s) and not ("@" <= s[i] <= "~"):
-                    i += 1
-                seq, self.puffer = s[1:i + 1], s[i + 1:]
-                return self.SEQ.get(seq, "unbekannt")
-            if len(s) > 2 and s[1] == "O":
-                self.puffer = s[3:]
-                return self.SEQ.get(s[1:3], "unbekannt")
-            self.puffer = s[1:]
-            return "esc"
-        self.puffer = s[1:]
-        return self.STEUER.get(s[0], s[0])
+                ziel = os.readlink(e.pfad)
+            except OSError:
+                ziel = "?"
+            return [farbig("kaputter Link → " + sauber(ziel), ROT)]
+        if e.ordner:
+            inhalt, fehler = lesen(e.pfad, self.f.versteckt)
+            if inhalt is None:
+                return [farbig(f"kein Zugriff: {fehler}", ROT)]
+            if not inhalt:
+                return [farbig("leer", GRAU)]
+            inhalt.sort(key=lambda k: (not k.ordner, natkey(k.name)))
+            z = []
+            for k in inhalt[:zeilen]:
+                c = GRAU if k.name.startswith(".") else LILA if k.ordner else SANFT
+                z.append(farbig("  " + sauber(k.name) + ("/" if k.ordner else ""), c, k.ordner))
+            if len(inhalt) > zeilen:
+                z[-1] = farbig(f"  … {len(inhalt) - zeilen + 1} weitere", GRAU)
+            return z
+        ct, _ = Gio.content_type_guess(e.name, None)
+        if Gio.content_type_is_a(ct, "image/*") or (Gio.content_type_get_mime_type(ct) or "").startswith("image/"):
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(e.pfad), 900, 900, True)
+                return [("bild", Gdk.Texture.new_for_pixbuf(pb))]
+            except GLib.Error:
+                pass
+        try:
+            with open(e.pfad, "rb") as fh:
+                roh = fh.read(64 * 1024)
+        except OSError as x:
+            return [farbig(f"nicht lesbar: {x.strerror}", ROT)]
+        if not roh:
+            return [farbig("leere Datei", GRAU)]
+        if b"\0" not in roh:
+            try:
+                text = roh.decode("utf-8")
+            except UnicodeDecodeError as x:
+                text = roh.decode("utf-8", "replace") if x.start > len(roh) - 4 else None
+            if text is not None:
+                return [farbig(sauber(z.expandtabs(4)), SANFT) for z in text.splitlines()[:zeilen]]
+        beschr = Gio.content_type_get_description(ct)
+        try:
+            typ = subprocess.run(["file", "-b", "--", str(e.pfad)], capture_output=True, text=True,
+                                 timeout=1).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            typ = ""
+        return [verlauf("BINÄR", fett=True), "", farbig(sauber(beschr), TEXT),
+                farbig(sauber(typ), SANFT), "", farbig("↵ / Doppelklick öffnet mit Standard-Programm", GRAU)]
+
+    def do_snapshot(self, snap):
+        self.zeichnen(Maler(self, snap), self.get_width(), self.get_height())
+
+    def zeichnen(self, cr, w, h):
+        f = self.f
+        e = f.aktuell()
+        if e is None:
+            return
+        l0 = cr.layout()
+        l0.set_font_description(f.schrift)
+        l0.set_text("Ag", -1)
+        th = l0.get_pixel_size()[1]
+        zh = int(th * 1.3)
+        # Kopf: Name im Verlauf + Infos
+        l = cr.layout()
+        l.set_font_description(f.schrift)
+        l.set_width(int(w) * Pango.SCALE)
+        l.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        l.set_markup(verlauf(sauber(e.name) + ("/" if e.ordner else ""), fett=True), -1)
+        cr.zeige(l, 0, 4)
+        info = time.strftime("%d.%m.%Y %H:%M", time.localtime(e.mtime))
+        if not e.ordner:
+            info = groesse(e.groesse) + "   " + info
+        info += "   " + stat.filemode(e.modus)
+        l = cr.layout()
+        l.set_font_description(f.schrift)
+        l.set_width(int(w) * Pango.SCALE)
+        l.set_ellipsize(Pango.EllipsizeMode.END)
+        l.set_markup(farbig(info, GRAU), -1)
+        cr.zeige(l, 0, 4 + zh)
+        y0 = 4 + zh * 2 + 8
+        cr.flaeche(TINTE, 0, y0 - 5, w, 1)
+        zeilen = max(1, int((h - y0) // zh))
+        for i, z in enumerate(self.inhalt(e, zeilen)):
+            if isinstance(z, tuple):
+                pb = z[1]
+                s = min(w / pb.get_width(), (h - y0) / pb.get_height(), 1.0)
+                cr.bild(pb, 0, y0, pb.get_width() * s, pb.get_height() * s)
+                break
+            l = cr.layout()
+            l.set_font_description(f.schrift)
+            l.set_width(int(w) * Pango.SCALE)
+            l.set_ellipsize(Pango.EllipsizeMode.END)
+            l.set_markup(z, -1)
+            cr.zeige(l, 0, y0 + i * zh)
 
 
-# ── Explorer ────────────────────────────────────────────────────────────
-class Explorer:
-    def __init__(self, start):
-        self.t = Term()
+# ── Fenster ─────────────────────────────────────────────────────────────
+def starte(cmd, cwd=None):
+    try:
+        subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+class Fenster(Gtk.Window):
+    """chooser=None → Explorer. Sonst dict: modus ('open'|'save'|'saves'), titel, multiple,
+    directory, filters, current_filter, current_name, fertig(uris|None, filter)."""
+
+    def __init__(self, start, chooser=None):
+        super().__init__()
+        self.add_css_class("saos")
+        self.chooser = chooser
+        self.schrift = Pango.FontDescription.from_string(f"{SCHRIFT} {GROESSE_PT}")
         self.versteckt = False
         self.filter = ""
-        self.markiert = set()          # Pfade
-        self.ablage = []               # Pfade für Einfügen
-        self.ablage_modus = None       # "kopie" | "schnitt"
-        self.meldung = ("", GRAU)
-        self.positionen = {}           # ordner -> zuletzt gewählter Name
-        self.vorschau_cache = (None, None, [])
+        self.sort, self.sort_rueck = "name", False
+        self.markiert = set()
+        self.anker = None
+        self.ablage, self.ablage_modus = [], None
+        self.positionen = {}
+        self.hist_zurueck, self.hist_vor = [], []
         self.ordner = None
-        self.liste = []
-        self.alle = []
-        self.wahl = 0
-        self.oben = 0
+        self.alle, self.liste = [], []
+        self.wahl, self.oben = 0, 0
+        self.scroll_frei = False
+        self.monitor = None
+        self.neu_laden_quelle = 0
+        self.meldung_quelle = 0
+        self.modus = "normal"           # normal | eingabe | frage
+        self.portal_filter = None       # (name, [(typ, muster)])
+        self.erledigt = False
+
+        titel = "SAOS Files"
+        if chooser:
+            titel = chooser.get("titel") or ("Speichern" if chooser["modus"] != "open" else "Öffnen")
+            fl = chooser.get("filters") or []
+            self.portal_filter = chooser.get("current_filter") or (fl[0] if fl else None)
+        self.set_title(titel)
+        leer = Gtk.Box()
+        leer.add_css_class("titel-leer")
+        self.set_titlebar(leer)  # keine GTK-Titelleiste, Hyprland macht den Rahmen
+        self.set_default_size(1100 if chooser else 1280, 700 if chooser else 780)
+
+        rumpf = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rumpf.add_css_class("rumpf")
+        self.set_child(rumpf)
+
+        # Kopf: FILES + Pfad-Krümel + Anzahl
+        kopf = Gtk.Box(spacing=10)
+        t = Gtk.Label()
+        if chooser:
+            wort = "ÖFFNEN" if chooser["modus"] == "open" else "SPEICHERN"
+            if chooser.get("directory"):
+                wort = "ORDNER"
+            t.set_markup(verlauf(wort, 0, 0.35, True))
+        else:
+            t.set_markup(verlauf("FILES", 0, 0.35, True))
+        kopf.append(t)
+        if chooser and chooser.get("titel"):
+            tl = Gtk.Label(label=sauber(chooser["titel"]))
+            tl.add_css_class("grau")
+            kopf.append(tl)
+        self.kruemel = Gtk.Box(spacing=0)
+        self.kruemel_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                                 vscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.kruemel_scroll.set_child(self.kruemel)
+        self.kruemel_scroll.set_hexpand(True)
+        self.pfad_eingabe = Gtk.Entry(hexpand=True)
+        self.pfad_eingabe.connect("activate", self.pfad_ok)
+        self.kopf_stack = Gtk.Stack(hexpand=True)
+        self.kopf_stack.add_named(self.kruemel_scroll, "kruemel")
+        self.kopf_stack.add_named(self.pfad_eingabe, "eingabe")
+        kopf.append(self.kopf_stack)
+        self.anzahl = Gtk.Label()
+        self.anzahl.add_css_class("grau")
+        kopf.append(self.anzahl)
+        rumpf.append(kopf)
+        rumpf.append(self._linie())
+
+        # Mitte: Orte | Liste | Vorschau
+        self.seite = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.seite.add_css_class("seite")
+        seite_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        seite_scroll.set_child(self.seite)
+        self.liste_w = Liste(self)
+        self.vorschau = Vorschau(self)
+        innen = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        innen.set_start_child(self.liste_w)
+        innen.set_end_child(self.vorschau)
+        innen.set_resize_start_child(True)
+        innen.set_shrink_end_child(True)
+        innen.set_position(620 if not chooser else 560)
+        aussen = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        aussen.set_start_child(seite_scroll)
+        aussen.set_end_child(innen)
+        aussen.set_resize_start_child(False)
+        aussen.set_shrink_start_child(True)
+        aussen.set_position(170)
+        aussen.set_vexpand(True)
+        rumpf.append(aussen)
+        rumpf.append(self._linie())
+
+        # Fuß: Status/Hinweise | Eingabe | Frage
+        self.fuss = Gtk.Stack()
+        self.fuss.set_transition_type(Gtk.StackTransitionType.NONE)
+        normal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        normal.append(self.status)
+        self.hinweise = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=0,
+                                    max_children_per_line=30, homogeneous=False)
+        normal.append(self.hinweise)
+        self.fuss.add_named(normal, "normal")
+
+        ein = Gtk.Box(spacing=8)
+        self.ein_frage = Gtk.Label()
+        ein.append(self.ein_frage)
+        self.ein_feld = Gtk.Entry(hexpand=True)
+        self.ein_feld.connect("activate", lambda *_: self.eingabe_fertig(True))
+        self.ein_feld.connect("changed", self.eingabe_tipp)
+        ein.append(self.ein_feld)
+        ein.append(self._knopf("ok", lambda *_: self.eingabe_fertig(True), "haupt"))
+        ein.append(self._knopf("abbrechen", lambda *_: self.eingabe_fertig(False)))
+        self.fuss.add_named(ein, "eingabe")
+
+        fr = Gtk.Box(spacing=8)
+        self.frage_text = Gtk.Label(xalign=0, hexpand=True)
+        fr.append(self.frage_text)
+        self.frage_ja = self._knopf("ja (j)", lambda *_: self.frage_fertig(True), "gefahr")
+        fr.append(self.frage_ja)
+        fr.append(self._knopf("nein (n)", lambda *_: self.frage_fertig(False)))
+        self.fuss.add_named(fr, "frage")
+        rumpf.append(self.fuss)
+
+        # Chooser-Leiste: Name, Filter, Knöpfe
+        if chooser:
+            cl = Gtk.Box(spacing=8)
+            if chooser["modus"] == "save":
+                nl = Gtk.Label()
+                nl.set_markup(verlauf("name", 0.3, 0.7, True))
+                cl.append(nl)
+                self.name_feld = Gtk.Entry(hexpand=True)
+                self.name_feld.set_text(chooser.get("current_name") or "")
+                self.name_feld.connect("activate", lambda *_: self.waehlen())
+                cl.append(self.name_feld)
+            else:
+                self.name_feld = None
+                platz = Gtk.Label(hexpand=True)
+                cl.append(platz)
+            if chooser.get("filters"):
+                namen = [sauber(fn) for fn, _ in chooser["filters"]]
+                self.filter_dd = Gtk.DropDown.new_from_strings(namen)
+                if self.portal_filter in chooser["filters"]:
+                    self.filter_dd.set_selected(chooser["filters"].index(self.portal_filter))
+                self.filter_dd.connect("notify::selected", self.filter_gewechselt)
+                cl.append(self.filter_dd)
+            cl.append(self._knopf("abbrechen", lambda *_: self.abbrechen()))
+            label = chooser.get("accept_label") or ("speichern" if chooser["modus"] != "open" else "öffnen")
+            if chooser.get("directory") and not chooser.get("accept_label"):
+                label = "ordner wählen"
+            self.ok_knopf = self._knopf(sauber(label.replace("_", "")), lambda *_: self.waehlen(), "haupt")
+            cl.append(self.ok_knopf)
+            rumpf.append(cl)
+        else:
+            self.name_feld = None
+
+        self.connect("close-request", self.schliesst)
+        tasten = Gtk.EventControllerKey()
+        tasten.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        tasten.connect("key-pressed", self.taste)
+        self.add_controller(tasten)
+        mausk = Gtk.GestureClick(button=0)
+        mausk.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        mausk.connect("pressed", self._maus_seiten)
+        self.add_controller(mausk)
+
+        self._aktionen()
+        self.orte_bauen()
+        self.hinweise_bauen()
+        Gio.VolumeMonitor.get().connect("mount-added", lambda *_: self.orte_bauen())
+        Gio.VolumeMonitor.get().connect("mount-removed", lambda *_: self.orte_bauen())
+
         start = Path(start).expanduser()
         if start.is_dir():
-            self.wechsel(start.resolve())
+            self.wechsel(start.resolve(), merken=False)
+        elif start.parent.is_dir():
+            self.wechsel(start.parent.resolve(), start.name, merken=False)
         else:
-            self.wechsel(start.parent.resolve(), start.name)
+            self.wechsel(Path.home(), merken=False)
+        self.liste_w.metrik()
+        self.liste_w.grab_focus()
+        if self.name_feld:
+            self.name_feld.grab_focus()
+            n = self.name_feld.get_text()
+            punkt = n.rfind(".")
+            self.name_feld.select_region(0, punkt if punkt > 0 else -1)
+
+    # ── Bausteine ──
+    def _linie(self):
+        b = Gtk.Box()
+        b.add_css_class("linie")
+        return b
+
+    def _knopf(self, text, cb, art=None):
+        k = Gtk.Button(label=text)
+        k.add_css_class("knopf")
+        if art:
+            k.add_css_class(art)
+        k.set_focus_on_click(False)
+        k.connect("clicked", cb)
+        return k
+
+    def _maus_seiten(self, g, n, x, y):
+        b = g.get_current_button()
+        if b == 8:
+            self.zurueck()
+        elif b == 9:
+            self.vor()
+
+    def orte_bauen(self):
+        while (k := self.seite.get_first_child()) is not None:
+            self.seite.remove(k)
+        self.ort_knoepfe = []
+
+        def gruppe(titel, eintraege, lz=False):
+            if not eintraege:
+                return
+            t = Gtk.Label(label=titel, xalign=0)
+            t.add_css_class("seite-titel")
+            self.seite.append(t)
+            for name, p in eintraege:
+                k = Gtk.Button()
+                k.add_css_class("ort")
+                k.set_focus_on_click(False)
+                lab = Gtk.Label(label=sauber(name), xalign=0)
+                lab.set_ellipsize(Pango.EllipsizeMode.END)
+                k.set_child(lab)
+                k.set_tooltip_text(str(p))
+                k.connect("clicked", lambda _k, p=p: self.gehe(p))
+                if lz:
+                    rk = Gtk.GestureClick(button=3)
+                    rk.connect("pressed", lambda *_a, p=p: self.lesezeichen_weg(p))
+                    k.add_controller(rk)
+                dt = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+                dt.connect("drop", lambda _d, w, _x, _y, p=p: self._drop_auf_ort(w, p))
+                k.add_controller(dt)
+                self.seite.append(k)
+                self.ort_knoepfe.append((k, p))
+
+        gruppe("ORTE", orte())
+        gruppe("LESEZEICHEN", [(p.name or str(p), p) for p in lesezeichen_laden()], lz=True)
+        gruppe("LAUFWERKE", laufwerke())
+        self.orte_markieren()
+
+    def _drop_auf_ort(self, wert, ziel):
+        quellen = [Path(g.get_path()) for g in wert.get_files() if g.get_path()]
+        if quellen:
+            self.uebertragen(quellen, ziel, verschieben=self.liste_w.intern_zug)
+        return bool(quellen)
+
+    def orte_markieren(self):
+        for k, p in getattr(self, "ort_knoepfe", []):
+            if p == self.ordner:
+                k.add_css_class("aktiv")
+            else:
+                k.remove_css_class("aktiv")
+
+    def kruemel_bauen(self):
+        while (k := self.kruemel.get_first_child()) is not None:
+            self.kruemel.remove(k)
+        teile = list(reversed([self.ordner, *self.ordner.parents]))
+        home = Path.home()
+        if home in teile:
+            teile = teile[teile.index(home):]
+        for i, p in enumerate(teile):
+            if p == home:
+                name = "~"
+            elif p == Path("/"):
+                name = "/"
+            else:
+                name = sauber(p.name)
+            k = Gtk.Button(label=name)
+            k.add_css_class("krume")
+            k.set_focus_on_click(False)
+            if i == len(teile) - 1:
+                k.add_css_class("letzte")
+            k.connect("clicked", lambda _k, p=p: self.gehe(p))
+            self.kruemel.append(k)
+            if i < len(teile) - 1 and p != Path("/"):
+                s = Gtk.Label(label="/")
+                s.add_css_class("grau")
+                self.kruemel.append(s)
+        GLib.idle_add(self._kruemel_ende)
+
+    def _kruemel_ende(self):
+        a = self.kruemel_scroll.get_hadjustment()
+        a.set_value(a.get_upper())
+        return False
+
+    TASTEN = [("↵", "öffnen", "oeffnen"), ("←", "hoch", "hoch"), ("/", "filter", "filtern"),
+              (".", "versteckte", "versteckte"), ("␣", "markieren", "markieren"), ("y", "kopieren", "kopieren"),
+              ("x", "ausschneiden", "ausschneiden"), ("p", "einfügen", "einfuegen"), ("r", "umbenennen", "umbenennen"),
+              ("n", "ordner", "neuer_ordner"), ("d", "papierkorb", "papierkorb"), ("s", "sortieren", "sort_wechsel"),
+              ("b", "lesezeichen", "lesezeichen"), ("t", "terminal", "terminal"), ("^L", "pfad", "pfad"),
+              ("~", "home", "home"), ("q", "raus", "raus")]
+
+    def hinweise_bauen(self):
+        for k, t, akt in self.TASTEN:
+            if self.chooser and akt in ("raus", "terminal"):
+                continue
+            b = Gtk.Button()
+            b.add_css_class("taste")
+            b.set_focus_on_click(False)
+            lab = Gtk.Label()
+            lab.set_markup(farbig(k, LILA) + " " + farbig(t, GRAU))
+            b.set_child(lab)
+            b.connect("clicked", lambda _b, a=akt: self.aktion(a))
+            self.hinweise.append(b)
+
+    def _aktionen(self):
+        grp = Gio.SimpleActionGroup()
+        for name in ("oeffnen", "kopieren", "ausschneiden", "einfuegen", "umbenennen", "papierkorb",
+                     "neuer_ordner", "neue_datei", "pfad_kopieren", "terminal", "lesezeichen", "versteckte",
+                     "alle", "hoch", "markieren", "eigenschaften"):
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", lambda _a, _p, n=name: self.aktion(n))
+            grp.add_action(a)
+        a = Gio.SimpleAction.new("mit", GLib.VariantType.new("s"))
+        a.connect("activate", lambda _a, p: self.oeffnen_mit(p.get_string()))
+        grp.add_action(a)
+        self.insert_action_group("f", grp)
 
     # ── Daten ──
-    def wechsel(self, ordner, waehle=None):
+    def wechsel(self, ordner, waehle=None, merken=True):
         if self.ordner is not None and self.aktuell():
             self.positionen[self.ordner] = self.aktuell().name
         alle, fehler = lesen(ordner, self.versteckt)
         if alle is None:
             self.melde(f"kein Zugriff: {fehler}", ROT)
             return False
+        if merken and self.ordner is not None and ordner != self.ordner:
+            self.hist_zurueck.append(self.ordner)
+            self.hist_vor.clear()
         self.ordner = ordner
         self.alle = alle
         self.filter = ""
-        self.stempel = self._stempel()
+        self.markiert.clear()
+        self.anker = None
         self.anwenden(waehle or self.positionen.get(ordner))
+        self.beobachten()
+        self.kruemel_bauen()
+        self.orte_markieren()
+        if self.kopf_stack.get_visible_child_name() != "kruemel":
+            self.kopf_stack.set_visible_child_name("kruemel")
         return True
 
-    def _stempel(self):
+    def beobachten(self):
+        if self.monitor:
+            self.monitor.cancel()
         try:
-            return os.stat(self.ordner).st_mtime_ns
-        except OSError:
-            return None
+            self.monitor = Gio.File.new_for_path(str(self.ordner)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.monitor.set_rate_limit(300)
+            self.monitor.connect("changed", self._geaendert)
+        except GLib.Error:
+            self.monitor = None
+
+    def _geaendert(self, *_):
+        if not self.neu_laden_quelle:
+            self.neu_laden_quelle = GLib.timeout_add(250, self._neu_laden_spaeter)
+
+    def _neu_laden_spaeter(self):
+        self.neu_laden_quelle = 0
+        self.neu_laden()
+        return False
 
     def neu_laden(self, waehle=None):
         name = waehle or (self.aktuell().name if self.aktuell() else None)
         alle, _ = lesen(self.ordner, self.versteckt)
         if alle is None:
-            # Ordner weg: so weit hoch, bis es wieder einen gibt
             p = self.ordner
             while not p.is_dir() and p != p.parent:
                 p = p.parent
             self.ordner = None
-            self.wechsel(p)
+            self.wechsel(p, merken=False)
             return
         self.alle = alle
-        self.stempel = self._stempel()
         self.markiert = {m for m in self.markiert if m.exists() or m.is_symlink()}
+        oben = self.oben
         self.anwenden(name)
+        if waehle is None:
+            self.oben = oben
+        self.vorschau.cache = (None, None)
+
+    def sortkey(self):
+        if self.sort == "groesse":
+            return lambda e: (not e.ordner, -e.groesse if not self.sort_rueck else e.groesse, natkey(e.name))
+        if self.sort == "datum":
+            return lambda e: (not e.ordner, -e.mtime if not self.sort_rueck else e.mtime, natkey(e.name))
+        return lambda e: (not e.ordner, natkey(e.name))
+
+    def gefiltert(self, e):
+        """Im Chooser: passt die Datei nicht zum Filter → gedimmt + nicht wählbar."""
+        if not self.chooser or e.ordner or not self.portal_filter:
+            return False
+        return not passt(e.name, self.portal_filter[1])
 
     def anwenden(self, waehle=None):
         f = self.filter.lower()
-        self.liste = [e for e in self.alle if f in e.name.lower()] if f else list(self.alle)
+        liste = [e for e in self.alle if f in e.name.lower()] if f else list(self.alle)
+        if self.chooser and self.chooser.get("directory"):
+            liste = [e for e in liste if e.ordner]
+        elif self.chooser and self.portal_filter:
+            liste = [e for e in liste if e.ordner or passt(e.name, self.portal_filter[1])]
+        liste.sort(key=self.sortkey())
+        if self.sort == "name" and self.sort_rueck:
+            ordner = [e for e in liste if e.ordner][::-1]
+            dateien = [e for e in liste if not e.ordner][::-1]
+            liste = ordner + dateien
+        self.liste = liste
         self.wahl = 0
         if waehle:
             for i, e in enumerate(self.liste):
@@ -296,176 +1195,60 @@ class Explorer:
                     self.wahl = i
                     break
         self.oben = max(0, self.wahl - 3)
+        self.scroll_frei = False
+        self.neu_zeichnen()
 
     def aktuell(self):
         return self.liste[self.wahl] if 0 <= self.wahl < len(self.liste) else None
 
     def ziele(self):
-        """Markierte, sonst der aktuelle Eintrag."""
         if self.markiert:
             return sorted(self.markiert, key=lambda p: natkey(p.name))
         return [self.aktuell().pfad] if self.aktuell() else []
 
-    def melde(self, text, farbe=GRAU):
-        self.meldung = (text, farbe)
-
-    # ── Zeichnen ──
-    def zeichnen(self):
-        w, h = self.t.groesse()
-        if w < 30 or h < 8:
-            self.t.schreib("\x1b[H\x1b[2J" + fg(GRAU) + "zu klein" + AUS)
-            return
-        z = []  # (zeile 1-basiert, inhalt)
-        # Kopf
-        pfad = str(self.ordner)
-        home = str(Path.home())
-        if pfad == home or pfad.startswith(home + "/"):
-            pfad = "~" + pfad[len(home):]
-        pfad = sauber(pfad)
-        links = " FILES"
-        info = f"{len(self.liste)}" + (f"/{len(self.alle)}" if self.filter else "") + " "
-        platz = w - len(links) - 3 - len(info)
-        pfad_t = kuerzen(pfad, platz).rstrip() if breite(pfad) > platz else pfad
-        luecke = w - len(links) - 3 - breite(pfad_t) - len(info)
-        z.append(FETT + verlauf(links, 0, 0.35) + AUS + "   " + fg(TEXT) + pfad_t + " " * max(luecke, 0) + fg(GRAU) + info + AUS)
-        z.append(verlauf("─" * w))
-
-        rumpf = h - 5
-        lw = max(24, w * 9 // 20) if w >= 70 else w
-        rw = w - lw - 3
-        self.sichtbar(rumpf)
-        links_z = self.liste_zeilen(lw, rumpf)
-        rechts_z = self.vorschau_zeilen(rw, rumpf) if rw > 10 else None
-        for i in range(rumpf):
-            zeile = links_z[i]
-            if rechts_z is not None:
-                zeile += AUS + " " + fg(TINTE) + "│" + AUS + " " + rechts_z[i]
-            z.append(zeile)
-
-        z.append(verlauf("─" * w))
-        z.append(self.status_zeile(w))
-        z.append(self.hinweis_zeile(w))
-        out = ["\x1b[H"]
-        for n, s in enumerate(z, 1):
-            out.append(f"\x1b[{n};1H{AUS}{s}{AUS}\x1b[K")
-        self.t.schreib("".join(out))
-
     def sichtbar(self, hoehe):
+        if self.scroll_frei:
+            self.oben = max(0, min(self.oben, max(len(self.liste) - hoehe, 0)))
+            return
         if self.wahl < self.oben:
             self.oben = self.wahl
         elif self.wahl >= self.oben + hoehe:
             self.oben = self.wahl - hoehe + 1
         self.oben = max(0, min(self.oben, max(len(self.liste) - hoehe, 0)))
 
-    def eintrag_zeile(self, e, w, gewaehlt=False, mark=False, gedimmt=False):
-        """Eine Zeile für Liste/Vorschau, genau w Spalten breit."""
-        gr = "" if e.ordner else groesse(e.groesse)
-        name = sauber(e.name) + ("/" if e.ordner else "") + (" →" if e.link else "")
-        vor = ("▶" if gewaehlt else "●" if mark else " ") + " "
-        nw = w - 2 - (len(gr) + 1 if gr else 0)
-        name_t = kuerzen(name, nw)
-        if gewaehlt:
-            s = bg(AUSWAHL_BG) + FETT + fg(LILA) + vor + verlauf(name_t) + AUS + bg(AUSWAHL_BG)
-            if gr:
-                s += fg(SANFT) + " " + gr
-            return s + AUS
-        if mark:
-            farbe = PINK
-        elif e.kaputt:
-            farbe = ROT
-        elif e.name.startswith("."):
-            farbe = GRAU
-        elif e.ordner:
-            farbe = LILA
-        else:
-            farbe = SANFT if gedimmt else TEXT
-        s = fg(PINK) + vor + (FETT if e.ordner and not gedimmt else "") + fg(farbe) + name_t + AUS
-        if gr:
-            s += fg(GRAU) + " " + gr
-        return s + AUS
+    def liste_fokus(self):
+        return self.liste_w.has_focus()
 
-    def liste_zeilen(self, w, hoehe):
-        z = []
-        if not self.liste:
-            z.append(fg(GRAU) + kuerzen("  " + ("kein Treffer" if self.filter else "leer"), w))
-        for i in range(self.oben, min(self.oben + hoehe, len(self.liste))):
-            e = self.liste[i]
-            z.append(self.eintrag_zeile(e, w, i == self.wahl, e.pfad in self.markiert))
-        # Scrollbalken rechts außen, wenn nötig
-        while len(z) < hoehe:
-            z.append(" " * w)
-        return z
+    # ── Anzeige ──
+    def neu_zeichnen(self):
+        self.liste_w.queue_draw()
+        self.vorschau.queue_draw()
+        self.status_setzen()
 
-    def vorschau_zeilen(self, w, hoehe):
+    def auswahl_geaendert(self):
+        self.scroll_frei = False
+        if self.name_feld and self.aktuell() and not self.aktuell().ordner and self.chooser["modus"] == "save":
+            self.name_feld.set_text(self.aktuell().name)
+        self.neu_zeichnen()
+
+    def melde(self, text, farbe=GRAU, dauer=6):
+        self.status.set_markup(farbig(" " + sauber(text), farbe))
+        if self.meldung_quelle:
+            GLib.source_remove(self.meldung_quelle)
+        self.meldung_quelle = GLib.timeout_add_seconds(dauer, self._meldung_weg)
+        self._meldung_aktiv = True
+
+    def _meldung_weg(self):
+        self.meldung_quelle = 0
+        self._meldung_aktiv = False
+        self.status_setzen()
+        return False
+
+    def status_setzen(self):
+        self.anzahl.set_markup(farbig(f"{len(self.liste)}" + (f"/{len(self.alle)}" if self.filter else ""), GRAU))
+        if getattr(self, "_meldung_aktiv", False):
+            return
         e = self.aktuell()
-        leer = [" " * w] * hoehe
-        if e is None:
-            return leer
-        key = (e.pfad, e.mtime, w, hoehe, self.versteckt)
-        if self.vorschau_cache[0] == key:
-            return self.vorschau_cache[2]
-        z = self._vorschau(e, w, hoehe)
-        z = (z + leer)[:hoehe]
-        self.vorschau_cache = (key, None, z)
-        return z
-
-    def _vorschau(self, e, w, hoehe):
-        if e.kaputt:
-            try:
-                ziel = os.readlink(e.pfad)
-            except OSError:
-                ziel = "?"
-            return [fg(ROT) + kuerzen("kaputter Link → " + sauber(ziel), w)]
-        if e.ordner:
-            inhalt, fehler = lesen(e.pfad, self.versteckt)
-            if inhalt is None:
-                return [fg(ROT) + kuerzen(f"kein Zugriff: {fehler}", w)]
-            if not inhalt:
-                return [fg(GRAU) + kuerzen("leer", w)]
-            z = [self.eintrag_zeile(k, w, gedimmt=True) for k in inhalt[:hoehe]]
-            if len(inhalt) > hoehe:
-                z[-1] = fg(GRAU) + kuerzen(f"  … {len(inhalt) - hoehe + 1} weitere", w)
-            return z
-        # Datei
-        try:
-            with open(e.pfad, "rb") as f:
-                roh = f.read(64 * 1024)
-        except OSError as x:
-            return [fg(ROT) + kuerzen(f"nicht lesbar: {x.strerror}", w)]
-        if not roh:
-            return [fg(GRAU) + kuerzen("leere Datei", w)]
-        if b"\0" not in roh:
-            try:
-                text = roh.decode("utf-8")
-            except UnicodeDecodeError as x:
-                # am Ende abgeschnittenes Multibyte-Zeichen ist ok
-                text = roh.decode("utf-8", "replace") if x.start > len(roh) - 4 else None
-            if text is not None:
-                z = []
-                for zeile in text.splitlines()[:hoehe]:
-                    zeile = sauber(zeile.expandtabs(4))
-                    z.append(fg(SANFT) + kuerzen(zeile, w))
-                return z
-        # Binär: Typ + Infos
-        try:
-            typ = subprocess.run(["file", "-b", "--", str(e.pfad)], capture_output=True, text=True, timeout=1).stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            typ = "Binärdatei"
-        z = [FETT + verlauf(kuerzen("BINÄR", min(w, 5)).rstrip()) + AUS, ""]
-        rest = sauber(typ)
-        while rest and len(z) < hoehe:
-            stueck = kuerzen(rest, w).rstrip()
-            if stueck.endswith("…"):
-                stueck = rest[: len(stueck) - 1]
-            z.append(fg(SANFT) + stueck.ljust(w))
-            rest = rest[len(stueck):].lstrip()
-        z += ["", fg(GRAU) + kuerzen("↵ öffnen mit Standard-Programm", w)]
-        return z
-
-    def status_zeile(self, w):
-        e = self.aktuell()
-        if self.meldung[0]:
-            return fg(self.meldung[1]) + kuerzen(" " + self.meldung[0], w)
         links = ""
         if e:
             zeit = time.strftime("%d.%m.%Y %H:%M", time.localtime(e.mtime))
@@ -478,144 +1261,100 @@ class Explorer:
                     pass
         rechts = []
         if self.markiert:
-            rechts.append(f"{len(self.markiert)} markiert")
+            n = len(self.markiert)
+            summe = sum(p.stat().st_size for p in self.markiert if p.is_file())
+            rechts.append(f"{n} markiert ({groesse(summe)})")
         if self.ablage:
             rechts.append(f"{len(self.ablage)} {'kopiert' if self.ablage_modus == 'kopie' else 'ausgeschnitten'}")
         if self.versteckt:
             rechts.append("versteckte an")
         if self.filter:
             rechts.append(f"filter: {sauber(self.filter)}")
-        r = "  ".join(rechts) + " "
-        lw = w - breite(r)
-        return fg(GRAU) + kuerzen(links, lw) + fg(PINK) + r
+        if self.sort != "name" or self.sort_rueck:
+            rechts.append(f"sortiert: {self.sort}{' ↑' if self.sort_rueck else ''}")
+        self.status.set_markup(farbig(links, GRAU) + "    " + farbig("  ".join(rechts), PINK))
 
-    def hinweis_zeile(self, w):
-        tasten = [("↵", "öffnen"), ("←", "hoch"), ("/", "filter"), (".", "versteckte"), ("␣", "markieren"),
-                  ("y", "kopieren"), ("x", "ausschneiden"), ("p", "einfügen"), ("r", "umbenennen"),
-                  ("n", "ordner"), ("d", "papierkorb"), ("~", "home"), ("q", "raus")]
-        s, b = " ", 1
-        for k, t in tasten:
-            teil = f"{k} {t}  "
-            if b + breite(teil) > w:
-                break
-            s += fg(LILA) + k + " " + fg(GRAU) + t + "  "
-            b += breite(teil)
-        return s
+    # ── Bewegung ──
+    def bewege(self, d):
+        if self.liste:
+            self.wahl = max(0, min(len(self.liste) - 1, self.wahl + d))
+            self.anker = self.wahl
+            self.auswahl_geaendert()
 
-    # ── Eingabe-Zeilen ──
-    def eingabe(self, frage, start=""):
-        """Einzeilige Eingabe unten. Enter = Text, Esc = None."""
-        text, pos = list(start), len(start)
-        # bei Umbenennen: Cursor vor die Endung
-        if "." in start[1:]:
-            pos = start.rfind(".")
-        while True:
-            w, h = self.t.groesse()
-            self.zeichnen()
-            vor = f" {frage} "
-            platz = w - breite(vor) - 1
-            sichtbar = "".join(text)
-            versatz = max(0, pos - platz + 1)
-            zeig = sichtbar[versatz:versatz + platz]
-            cur = pos - versatz
-            zeile = (FETT + verlauf(vor, 0.3, 0.7) + AUS + fg(TEXT) + zeig[:cur]
-                     + "\x1b[7m" + (zeig[cur:cur + 1] or " ") + "\x1b[27m" + zeig[cur + 1:])
-            self.t.schreib(f"\x1b[{h - 1};1H{AUS}{zeile}{AUS}\x1b[K\x1b[{h};1H{fg(GRAU)} ↵ ok   esc abbrechen{AUS}\x1b[K")
-            k = self.t.taste()
-            if k is None:
-                continue
-            if k in ("esc", "ctrl-c"):
-                return None
-            if k == "enter":
-                return "".join(text)
-            if k == "bs":
-                if pos > 0:
-                    del text[pos - 1]
-                    pos -= 1
-            elif k == "del":
-                if pos < len(text):
-                    del text[pos]
-            elif k == "left":
-                pos = max(0, pos - 1)
-            elif k == "right":
-                pos = min(len(text), pos + 1)
-            elif k == "home":
-                pos = 0
-            elif k == "end":
-                pos = len(text)
-            elif k == "ctrl-u":
-                text, pos = [], 0
-            elif len(k) == 1 and k.isprintable():
-                text.insert(pos, k)
-                pos += 1
+    def gehe(self, p):
+        if p.is_dir():
+            self.wechsel(p)
+            self.liste_w.grab_focus()
 
-    def ja(self, frage):
-        w, h = self.t.groesse()
-        self.zeichnen()
-        self.t.schreib(f"\x1b[{h - 1};1H{AUS}{FETT}{fg(ROT)} {sauber(frage)} {AUS}{fg(GRAU)}[j/n]{AUS}\x1b[K"
-                       f"\x1b[{h};1H\x1b[K")
-        while True:
-            k = self.t.taste()
-            if k in ("j", "J", "y", "Y"):
-                return True
-            if k is not None:
-                return False
+    def zurueck(self):
+        if self.hist_zurueck:
+            p = self.hist_zurueck.pop()
+            vorher = self.ordner
+            if self.wechsel(p, merken=False):
+                self.hist_vor.append(vorher)
+
+    def vor(self):
+        if self.hist_vor:
+            p = self.hist_vor.pop()
+            vorher = self.ordner
+            if self.wechsel(p, merken=False):
+                self.hist_zurueck.append(vorher)
+
+    def hoch(self):
+        if self.ordner.parent != self.ordner:
+            self.wechsel(self.ordner.parent, self.ordner.name)
+
+    def sortieren(self, schl):
+        if self.sort == schl:
+            self.sort_rueck = not self.sort_rueck
+        else:
+            self.sort, self.sort_rueck = schl, False
+        self.anwenden(self.aktuell().name if self.aktuell() else None)
 
     # ── Aktionen ──
+    def aktion(self, n):
+        self.liste_w.grab_focus()
+        {
+            "oeffnen": self.oeffnen, "hoch": self.hoch, "filtern": self.filtern, "versteckte": self.versteckte,
+            "markieren": self.markieren, "kopieren": lambda: self.ablegen("kopie"),
+            "ausschneiden": lambda: self.ablegen("schnitt"), "einfuegen": self.einfuegen,
+            "umbenennen": self.umbenennen, "neuer_ordner": self.neuer_ordner, "neue_datei": self.neue_datei,
+            "papierkorb": self.papierkorb, "sort_wechsel": self.sort_wechsel, "lesezeichen": self.lesezeichen,
+            "terminal": self.terminal, "pfad": self.pfad_zeigen, "home": lambda: self.gehe(Path.home()),
+            "raus": self.close, "pfad_kopieren": self.pfad_kopieren, "alle": self.alle_markieren,
+            "eigenschaften": self.eigenschaften,
+        }[n]()
+
     def oeffnen(self):
         e = self.aktuell()
         if not e:
             return
         if e.ordner:
-            if self.wechsel(e.pfad):
-                self.markiert.clear()
+            self.wechsel(e.pfad)
+            return
+        if self.chooser:
+            self.waehlen()
+            return
+        if starte(["xdg-open", str(e.pfad)]):
+            self.melde(f"geöffnet: {e.name}", LILA)
+        else:
+            self.melde("öffnen ging nicht", ROT)
+
+    def oeffnen_mit(self, app_id):
+        ziele = self.ziele()
+        info = Gio.DesktopAppInfo.new(app_id)
+        if not info or not ziele:
             return
         try:
-            subprocess.Popen(["xdg-open", str(e.pfad)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-            self.melde(f"geöffnet: {sauber(e.name)}", LILA)
-        except OSError as x:
-            self.melde(f"öffnen ging nicht: {x.strerror}", ROT)
+            info.launch([Gio.File.new_for_path(str(p)) for p in ziele], None)
+            self.melde(f"geöffnet mit {info.get_name()}", LILA)
+        except GLib.Error as x:
+            self.melde(f"öffnen ging nicht: {x.message}", ROT)
 
-    def hoch(self):
-        if self.ordner.parent != self.ordner:
-            alt = self.ordner.name
-            self.positionen[self.ordner] = self.aktuell().name if self.aktuell() else None
-            if self.wechsel(self.ordner.parent, alt):
-                self.markiert.clear()
-
-    def filtern(self):
-        w, h = self.t.groesse()
-        while True:
-            self.zeichnen()
-            self.t.schreib(f"\x1b[{h - 1};1H{AUS}{FETT}{verlauf(' / ', 0.3, 0.7)}{AUS}{fg(TEXT)}{sauber(self.filter)}"
-                           f"\x1b[7m \x1b[27m{AUS}\x1b[K\x1b[{h};1H{fg(GRAU)} ↵ übernehmen   esc filter weg{AUS}\x1b[K")
-            k = self.t.taste()
-            if k is None:
-                w, h = self.t.groesse()
-                continue
-            if k in ("esc", "ctrl-c"):
-                self.filter = ""
-                self.anwenden(self.aktuell().name if self.aktuell() else None)
-                return
-            if k == "enter":
-                return
-            if k in ("up", "down"):
-                self.bewege(-1 if k == "up" else 1)
-                continue
-            if k == "bs":
-                self.filter = self.filter[:-1]
-            elif k == "ctrl-u":
-                self.filter = ""
-            elif len(k) == 1 and k.isprintable():
-                self.filter += k
-            else:
-                continue
-            self.anwenden()
-
-    def bewege(self, d):
-        if self.liste:
-            self.wahl = max(0, min(len(self.liste) - 1, self.wahl + d))
+    def versteckte(self):
+        self.versteckt = not self.versteckt
+        self.neu_laden()
+        self.neu_zeichnen()
 
     def markieren(self):
         e = self.aktuell()
@@ -624,184 +1363,748 @@ class Explorer:
         self.markiert ^= {e.pfad}
         self.bewege(1)
 
+    def alle_markieren(self):
+        if len(self.markiert) == len(self.liste):
+            self.markiert.clear()
+        else:
+            self.markiert = {e.pfad for e in self.liste}
+        self.neu_zeichnen()
+
+    def sort_wechsel(self):
+        folge = ["name", "datum", "groesse"]
+        self.sort = folge[(folge.index(self.sort) + 1) % 3]
+        self.sort_rueck = False
+        self.anwenden(self.aktuell().name if self.aktuell() else None)
+        self.melde(f"sortiert nach {self.sort} (S dreht um)", LILA, 3)
+
     def ablegen(self, modus):
         z = self.ziele()
         if not z:
             return
         self.ablage, self.ablage_modus = z, modus
         self.markiert.clear()
+        # Auch in die System-Zwischenablage, damit andere Apps einfügen können
+        fl = Gdk.FileList.new_from_array([Gio.File.new_for_path(str(p)) for p in z])
+        uris = "".join(uri(p) + "\r\n" for p in z).encode()
+        prov = Gdk.ContentProvider.new_union([
+            Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, fl)),
+            Gdk.ContentProvider.new_for_bytes("text/uri-list", GLib.Bytes.new(uris)),
+            Gdk.ContentProvider.new_for_bytes("text/plain;charset=utf-8",
+                                              GLib.Bytes.new("\n".join(map(str, z)).encode())),
+        ])
+        self.get_clipboard().set_content(prov)
         wort = "kopiert" if modus == "kopie" else "ausgeschnitten"
         self.melde(f"{len(z)} {wort} – im Ziel-Ordner p drücken", PINK)
+        self.neu_zeichnen()
 
     def einfuegen(self):
-        if not self.ablage:
-            self.melde("nichts zum Einfügen (erst y oder x)", GRAU)
+        if self.ablage:
+            schnitt = self.ablage_modus == "schnitt"
+            quellen = self.ablage
+            if schnitt:
+                self.ablage, self.ablage_modus = [], None
+            self.uebertragen(quellen, self.ordner, verschieben=schnitt)
             return
-        schnitt = self.ablage_modus == "schnitt"
-        self.melde(("verschiebe" if schnitt else "kopiere") + " …", LILA)
-        self.zeichnen()
-        ok, fehler, letzter = 0, [], None
-        for q in self.ablage:
+        # Nichts intern abgelegt: Dateien aus der System-Zwischenablage (z. B. aus einer anderen App)
+        cb = self.get_clipboard()
+
+        def fertig(_cb, res):
             try:
-                if q.is_dir() and not q.is_symlink() and (self.ordner == q or q in self.ordner.parents):
-                    fehler.append(f"{q.name}: Ordner in sich selbst")
-                    continue
-                if schnitt and q.parent == self.ordner:
-                    continue  # liegt schon hier
-                ziel = eindeutig(self.ordner / q.name)
-                if schnitt:
-                    shutil.move(str(q), str(ziel))
-                elif q.is_dir() and not q.is_symlink():
-                    shutil.copytree(q, ziel, symlinks=True)
-                else:
-                    shutil.copy2(q, ziel, follow_symlinks=False)
-                ok += 1
-                letzter = ziel.name
-            except OSError as x:
-                fehler.append(f"{q.name}: {x.strerror or x}")
-        if schnitt:
-            self.ablage, self.ablage_modus = [], None
-        self.neu_laden(letzter)
-        if fehler:
-            self.melde(f"{ok} ok, Fehler: " + "; ".join(fehler), ROT)
+                wert = cb.read_value_finish(res)
+            except GLib.Error:
+                self.melde("nichts zum Einfügen (erst y oder x)", GRAU)
+                return
+            q = [Path(g.get_path()) for g in wert.get_files() if g.get_path()]
+            if q:
+                self.uebertragen(q, self.ordner, verschieben=False)
+            else:
+                self.melde("nichts zum Einfügen (erst y oder x)", GRAU)
+
+        if cb.get_formats().contain_gtype(Gdk.FileList):
+            cb.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, fertig)
         else:
-            self.melde(f"{ok} {'verschoben' if schnitt else 'eingefügt'}", LILA)
+            self.melde("nichts zum Einfügen (erst y oder x)", GRAU)
+
+    def uebertragen(self, quellen, ziel, verschieben):
+        """Kopieren/Verschieben im Hintergrund. Überschreibt nie."""
+        wort = "verschiebe" if verschieben else "kopiere"
+        self.melde(f"{wort} {len(quellen)} …", LILA, 600)
+
+        def arbeit():
+            ok, fehler, letzter = 0, [], None
+            for q in quellen:
+                try:
+                    if q.is_dir() and not q.is_symlink() and (ziel == q or q in ziel.parents):
+                        fehler.append(f"{q.name}: Ordner in sich selbst")
+                        continue
+                    if verschieben and q.parent == ziel:
+                        continue
+                    z = eindeutig(ziel / q.name)
+                    if verschieben:
+                        shutil.move(str(q), str(z))
+                    elif q.is_dir() and not q.is_symlink():
+                        shutil.copytree(q, z, symlinks=True)
+                    else:
+                        shutil.copy2(q, z, follow_symlinks=False)
+                    ok += 1
+                    letzter = z.name
+                except OSError as x:
+                    fehler.append(f"{q.name}: {x.strerror or x}")
+            GLib.idle_add(fertig, ok, fehler, letzter)
+
+        def fertig(ok, fehler, letzter):
+            if ziel == self.ordner:
+                self.neu_laden(letzter)
+            else:
+                self.neu_laden()
+            self.neu_zeichnen()
+            if fehler:
+                self.melde(f"{ok} ok, Fehler: " + "; ".join(fehler), ROT, 12)
+            else:
+                self.melde(f"{ok} {'verschoben' if verschieben else 'eingefügt'}"
+                           + ("" if ziel == self.ordner else f" nach {kurzpfad(ziel)}"), LILA)
+            return False
+
+        threading.Thread(target=arbeit, daemon=True).start()
 
     def umbenennen(self):
         e = self.aktuell()
         if not e:
             return
-        neu = self.eingabe("umbenennen:", e.name)
-        if not neu or neu == e.name:
-            return
-        if "/" in neu or neu in (".", ".."):
-            self.melde("ungültiger Name", ROT)
-            return
-        ziel = self.ordner / neu
-        if ziel.exists() or ziel.is_symlink():
-            self.melde(f"„{sauber(neu)}“ gibt es schon – nichts geändert", ROT)
-            return
-        try:
-            e.pfad.rename(ziel)
-            self.markiert.discard(e.pfad)
-            self.neu_laden(neu)
-            self.melde(f"umbenannt → {sauber(neu)}", LILA)
-        except OSError as x:
-            self.melde(f"umbenennen ging nicht: {x.strerror}", ROT)
+
+        def ok(neu):
+            if not neu or neu == e.name:
+                return
+            if "/" in neu or neu in (".", ".."):
+                self.melde("ungültiger Name", ROT)
+                return
+            ziel = self.ordner / neu
+            if ziel.exists() or ziel.is_symlink():
+                self.melde(f"„{neu}“ gibt es schon – nichts geändert", ROT)
+                return
+            try:
+                e.pfad.rename(ziel)
+                self.markiert.discard(e.pfad)
+                self.neu_laden(neu)
+                self.melde(f"umbenannt → {neu}", LILA)
+            except OSError as x:
+                self.melde(f"umbenennen ging nicht: {x.strerror}", ROT)
+
+        self.eingabe("umbenennen:", e.name, ok, endung=True)
 
     def neuer_ordner(self):
-        name = self.eingabe("neuer ordner:")
-        if not name:
-            return
-        if "/" in name or name in (".", ".."):
-            self.melde("ungültiger Name", ROT)
-            return
-        try:
-            (self.ordner / name).mkdir()
-            self.neu_laden(name)
-            self.melde(f"ordner angelegt: {sauber(name)}", LILA)
-        except FileExistsError:
-            self.melde(f"„{sauber(name)}“ gibt es schon", ROT)
-        except OSError as x:
-            self.melde(f"anlegen ging nicht: {x.strerror}", ROT)
+        def ok(name):
+            if not name:
+                return
+            if "/" in name or name in (".", ".."):
+                self.melde("ungültiger Name", ROT)
+                return
+            try:
+                (self.ordner / name).mkdir()
+                self.neu_laden(name)
+                self.melde(f"ordner angelegt: {name}", LILA)
+            except FileExistsError:
+                self.melde(f"„{name}“ gibt es schon", ROT)
+            except OSError as x:
+                self.melde(f"anlegen ging nicht: {x.strerror}", ROT)
+
+        self.eingabe("neuer ordner:", "", ok)
+
+    def neue_datei(self):
+        def ok(name):
+            if not name:
+                return
+            if "/" in name or name in (".", ".."):
+                self.melde("ungültiger Name", ROT)
+                return
+            try:
+                with open(self.ordner / name, "x"):
+                    pass
+                self.neu_laden(name)
+                self.melde(f"datei angelegt: {name}", LILA)
+            except FileExistsError:
+                self.melde(f"„{name}“ gibt es schon", ROT)
+            except OSError as x:
+                self.melde(f"anlegen ging nicht: {x.strerror}", ROT)
+
+        self.eingabe("neue datei:", "", ok)
 
     def papierkorb(self):
         z = self.ziele()
         if not z:
             return
         was = f"„{z[0].name}“" if len(z) == 1 else f"{len(z)} Einträge"
-        if not self.ja(f"{was} in den Papierkorb?"):
-            self.melde("abgebrochen", GRAU)
-            return
-        r = subprocess.run(["gio", "trash", "--", *map(str, z)], capture_output=True, text=True)
-        self.markiert.clear()
-        self.ablage = [p for p in self.ablage if p.exists()]
-        if not self.ablage:
-            self.ablage_modus = None
-        self.neu_laden()
-        if r.returncode:
-            self.melde("papierkorb: " + sauber(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "Fehler"), ROT)
-        else:
-            self.melde(f"{was} im Papierkorb", LILA)
 
-    # ── Hauptschleife ──
-    def los(self):
-        self.t.an()
-        try:
-            self.zeichnen()
-            while True:
-                k = self.t.taste(timeout=1.0)
-                if k is None:
-                    # Ordner von außen geändert? Dann neu einlesen.
-                    if self._stempel() != self.stempel:
-                        self.neu_laden()
-                        self.zeichnen()
-                    elif self.t.neu_gross:
-                        self.t.neu_gross = False
-                        self.zeichnen()
-                    continue
-                self.meldung = ("", GRAU)
-                w, h = self.t.groesse()
-                seite = max(h - 6, 1)
-                if k in ("q", "ctrl-c"):
+        def ja():
+            r = subprocess.run(["gio", "trash", "--", *map(str, z)], capture_output=True, text=True)
+            self.markiert.clear()
+            self.ablage = [p for p in self.ablage if p.exists()]
+            if not self.ablage:
+                self.ablage_modus = None
+            self.neu_laden()
+            self.neu_zeichnen()
+            if r.returncode:
+                fehl = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "Fehler"
+                self.melde("papierkorb: " + fehl, ROT)
+            else:
+                self.melde(f"{was} im Papierkorb", LILA)
+
+        self.frage(f"{was} in den Papierkorb?", ja)
+
+    def lesezeichen(self):
+        lz = lesezeichen_laden()
+        if self.ordner in lz:
+            lz.remove(self.ordner)
+            self.melde(f"lesezeichen weg: {kurzpfad(self.ordner)}", GRAU)
+        else:
+            lz.append(self.ordner)
+            self.melde(f"lesezeichen: {kurzpfad(self.ordner)}", LILA)
+        lesezeichen_speichern(lz)
+        self.orte_bauen()
+
+    def lesezeichen_weg(self, p):
+        def ja():
+            lz = [x for x in lesezeichen_laden() if x != p]
+            lesezeichen_speichern(lz)
+            self.orte_bauen()
+            self.melde(f"lesezeichen weg: {kurzpfad(p)}", GRAU)
+
+        self.frage(f"lesezeichen „{kurzpfad(p)}“ entfernen? (der Ordner bleibt)", ja)
+
+    def terminal(self):
+        if starte(["kitty", "--directory", str(self.ordner)]):
+            self.melde(f"terminal in {kurzpfad(self.ordner)}", LILA)
+
+    def pfad_kopieren(self):
+        z = self.ziele()
+        if z:
+            self.get_clipboard().set("\n".join(map(str, z)))
+            self.melde(f"pfad kopiert: {kurzpfad(z[0])}" + (f" (+{len(z) - 1})" if len(z) > 1 else ""), LILA)
+
+    def eigenschaften(self):
+        z = self.ziele()
+        if not z:
+            return
+        self.melde("rechne …", LILA, 60)
+
+        def arbeit():
+            summe, dateien, ordner = 0, 0, 0
+            for p in z:
+                if p.is_dir() and not p.is_symlink():
+                    for wurzel, ds, fs in os.walk(p):
+                        ordner += len(ds)
+                        for d in fs:
+                            try:
+                                summe += os.lstat(os.path.join(wurzel, d)).st_size
+                                dateien += 1
+                            except OSError:
+                                pass
+                else:
+                    try:
+                        summe += p.lstat().st_size
+                        dateien += 1
+                    except OSError:
+                        pass
+            GLib.idle_add(lambda: self.melde(f"{len(z)} gewählt: {groesse(summe)} in {dateien} Dateien, "
+                                             f"{ordner} Unterordner", LILA, 15) and False)
+
+        threading.Thread(target=arbeit, daemon=True).start()
+
+    # Pfad-Eingabe (Strg+L)
+    def pfad_zeigen(self):
+        self.pfad_eingabe.set_text(kurzpfad(self.ordner) + "/")
+        self.kopf_stack.set_visible_child_name("eingabe")
+        self.pfad_eingabe.grab_focus()
+        self.pfad_eingabe.set_position(-1)
+
+    def pfad_ok(self, *_):
+        t = os.path.expanduser(pfad_aus(self.pfad_eingabe.get_text().strip()))
+        p = Path(t)
+        if not p.is_absolute():
+            p = self.ordner / p
+        self.kopf_stack.set_visible_child_name("kruemel")
+        if p.is_dir():
+            self.wechsel(p.resolve())
+        elif p.parent.is_dir():
+            self.wechsel(p.parent.resolve(), p.name)
+            if self.chooser and self.name_feld and not p.exists():
+                self.name_feld.set_text(p.name)
+        else:
+            self.melde(f"gibt es nicht: {t}", ROT)
+        self.liste_w.grab_focus()
+
+    # Filter (/)
+    def filtern(self):
+        alt = self.filter
+
+        def ok(_t):
+            self.liste_w.grab_focus()
+
+        def weg():
+            self.filter = ""
+            self.anwenden(self.aktuell().name if self.aktuell() else None)
+
+        self.eingabe("/", alt, ok, live=True, abbruch=weg)
+
+    def eingabe_tipp(self, feld):
+        if self.modus == "eingabe" and self._ein.get("live"):
+            self.filter = feld.get_text()
+            self.anwenden()
+
+    # ── Fuß: Eingabe / Frage ──
+    def eingabe(self, frage, start, ok, endung=False, live=False, abbruch=None):
+        self._ein = {"ok": ok, "live": live, "abbruch": abbruch}
+        self.ein_frage.set_markup(verlauf(frage, 0.3, 0.7, True))
+        self.modus = "eingabe"
+        self.ein_feld.set_text(start)
+        self.fuss.set_visible_child_name("eingabe")
+        self.ein_feld.grab_focus()
+        if endung and "." in start[1:] and not (self.aktuell() and self.aktuell().ordner):
+            self.ein_feld.select_region(0, start.rfind("."))
+        else:
+            self.ein_feld.set_position(-1)
+
+    def eingabe_fertig(self, ok):
+        if self.modus != "eingabe":
+            return
+        self.modus = "normal"
+        self.fuss.set_visible_child_name("normal")
+        text = self.ein_feld.get_text()
+        cb = self._ein["ok"] if ok else self._ein.get("abbruch")
+        self.liste_w.grab_focus()
+        if cb:
+            cb(text) if ok else cb()
+        self.neu_zeichnen()
+
+    def frage(self, text, ja):
+        self._frage_ja = ja
+        self.modus = "frage"
+        self.frage_text.set_markup(farbig(" " + text, ROT, True) + farbig("   [j/n]", GRAU))
+        self.fuss.set_visible_child_name("frage")
+
+    def frage_fertig(self, ja):
+        if self.modus != "frage":
+            return
+        self.modus = "normal"
+        self.fuss.set_visible_child_name("normal")
+        self.liste_w.grab_focus()
+        if ja:
+            self._frage_ja()
+        else:
+            self.melde("abgebrochen", GRAU, 3)
+        self.neu_zeichnen()
+
+    # ── Kontextmenü ──
+    def menue(self, widget, x, y, auf_eintrag):
+        m = Gio.Menu()
+        if auf_eintrag:
+            s = Gio.Menu()
+            s.append("öffnen   ↵", "f.oeffnen")
+            e = self.aktuell()
+            if e and not e.ordner and not self.chooser:
+                ct, _ = Gio.content_type_guess(e.name, None)
+                mit = Gio.Menu()
+                for app in Gio.AppInfo.get_all_for_type(ct)[:12]:
+                    if app.get_id():
+                        it = Gio.MenuItem.new(app.get_name(), None)
+                        it.set_action_and_target_value("f.mit", GLib.Variant("s", app.get_id()))
+                        mit.append_item(it)
+                if mit.get_n_items():
+                    s.append_submenu("öffnen mit", mit)
+            m.append_section(None, s)
+            s = Gio.Menu()
+            s.append("kopieren   y", "f.kopieren")
+            s.append("ausschneiden   x", "f.ausschneiden")
+            s.append("einfügen   p", "f.einfuegen")
+            s.append("pfad kopieren   c", "f.pfad_kopieren")
+            m.append_section(None, s)
+            s = Gio.Menu()
+            s.append("umbenennen   r", "f.umbenennen")
+            s.append("größe berechnen   i", "f.eigenschaften")
+            s.append("in den papierkorb   d", "f.papierkorb")
+            m.append_section(None, s)
+        else:
+            s = Gio.Menu()
+            s.append("einfügen   p", "f.einfuegen")
+            s.append("neuer ordner   n", "f.neuer_ordner")
+            s.append("neue datei   N", "f.neue_datei")
+            m.append_section(None, s)
+            s = Gio.Menu()
+            s.append("alles markieren   ^A", "f.alle")
+            s.append(("versteckte aus" if self.versteckt else "versteckte an") + "   .", "f.versteckte")
+            s.append("lesezeichen an/aus   b", "f.lesezeichen")
+            if not self.chooser:
+                s.append("terminal hier   t", "f.terminal")
+            m.append_section(None, s)
+        pop = Gtk.PopoverMenu.new_from_model(m)
+        pop.set_parent(widget)
+        pop.set_has_arrow(False)
+        r = Gdk.Rectangle()
+        r.x, r.y, r.width, r.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(r)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
+
+    # ── Tasten ──
+    def taste(self, _c, keyval, _code, mods):
+        name = Gdk.keyval_name(keyval) or ""
+        ctrl = bool(mods & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(mods & Gdk.ModifierType.ALT_MASK)
+        if self.modus == "frage":
+            if name in ("j", "J", "y", "Y", "Return", "KP_Enter"):
+                self.frage_fertig(True)
+            elif name not in ("Shift_L", "Shift_R"):
+                self.frage_fertig(False)
+            return True
+        if self.modus == "eingabe":
+            if name == "Escape":
+                self.eingabe_fertig(False)
+                return True
+            if self._ein.get("live") and name in ("Up", "Down"):
+                self.bewege(-1 if name == "Up" else 1)
+                return True
+            return False
+        if self.kopf_stack.get_visible_child_name() == "eingabe":
+            if name == "Escape":
+                self.kopf_stack.set_visible_child_name("kruemel")
+                self.liste_w.grab_focus()
+                return True
+            return False
+        fokus = self.get_focus()
+        in_feld = isinstance(fokus, Gtk.Text) or (fokus is not None and fokus.get_ancestor(Gtk.Entry) is not None)
+        if in_feld:
+            if name == "Escape":
+                if self.chooser:
+                    self.abbrechen()
+                return True
+            if name in ("Up", "Down", "Page_Up", "Page_Down"):
+                self.liste_w.grab_focus()
+            elif name == "Tab":
+                self.liste_w.grab_focus()
+                return True
+            else:
+                return False
+
+        zeichen = chr(Gdk.keyval_to_unicode(keyval)) if Gdk.keyval_to_unicode(keyval) else ""
+        seite = max(self.liste_w.zeilen() - 1, 1)
+        if ctrl:
+            ziel = {"c": lambda: self.ablegen("kopie"), "x": lambda: self.ablegen("schnitt"),
+                    "v": self.einfuegen, "a": self.alle_markieren, "l": self.pfad_zeigen,
+                    "h": self.versteckte, "f": self.filtern, "w": self.close, "q": self.close,
+                    "plus": lambda: self.zoom(1), "equal": lambda: self.zoom(1),
+                    "minus": lambda: self.zoom(-1), "0": lambda: self.zoom(0),
+                    "N": self.neuer_ordner, "n": self.neuer_ordner}.get(name)
+            if ziel:
+                ziel()
+                return True
+            return False
+        if alt:
+            if name == "Left":
+                self.zurueck()
+            elif name == "Right":
+                self.vor()
+            elif name == "Up":
+                self.hoch()
+            else:
+                return False
+            return True
+        if name in ("Up",) or zeichen == "k":
+            self.bewege(-1)
+        elif name in ("Down",) or zeichen == "j":
+            self.bewege(1)
+        elif name == "Page_Up":
+            self.bewege(-seite)
+        elif name == "Page_Down":
+            self.bewege(seite)
+        elif name == "Home" or zeichen == "g":
+            self.bewege(-len(self.liste))
+        elif name == "End" or zeichen == "G":
+            self.bewege(len(self.liste))
+        elif name in ("Return", "KP_Enter", "Right") or zeichen == "l":
+            self.oeffnen()
+        elif name in ("Left", "BackSpace") or zeichen == "h":
+            self.hoch()
+        elif zeichen == "~":
+            self.gehe(Path.home())
+        elif zeichen == ".":
+            self.versteckte()
+        elif zeichen == "/":
+            self.filtern()
+        elif name == "Escape":
+            if self.filter:
+                self.filter = ""
+                self.anwenden(self.aktuell().name if self.aktuell() else None)
+            elif self.markiert:
+                self.markiert.clear()
+                self.neu_zeichnen()
+            elif self.chooser:
+                self.abbrechen()
+        elif zeichen == " ":
+            self.markieren()
+        elif zeichen == "y":
+            self.ablegen("kopie")
+        elif zeichen == "x":
+            self.ablegen("schnitt")
+        elif zeichen == "p":
+            self.einfuegen()
+        elif zeichen == "r" or name == "F2":
+            self.umbenennen()
+        elif zeichen == "n":
+            self.neuer_ordner()
+        elif zeichen == "N":
+            self.neue_datei()
+        elif zeichen == "d" or name == "Delete":
+            self.papierkorb()
+        elif zeichen == "s":
+            self.sort_wechsel()
+        elif zeichen == "S":
+            self.sort_rueck = not self.sort_rueck
+            self.anwenden(self.aktuell().name if self.aktuell() else None)
+        elif zeichen == "b":
+            self.lesezeichen()
+        elif zeichen == "t" and not self.chooser:
+            self.terminal()
+        elif zeichen == "c":
+            self.pfad_kopieren()
+        elif zeichen == "i":
+            self.eigenschaften()
+        elif zeichen == "o":
+            self.menue(self.liste_w, 40, self.liste_w.kh + (self.wahl - self.oben + 1) * self.liste_w.zh,
+                       auf_eintrag=bool(self.aktuell()))
+        elif name == "F5":
+            self.neu_laden()
+            self.neu_zeichnen()
+        elif zeichen == "q":
+            if self.chooser:
+                self.abbrechen()
+            else:
+                self.close()
+        elif name == "Tab" and self.name_feld:
+            self.name_feld.grab_focus()
+        else:
+            return False
+        return True
+
+    def zoom(self, d):
+        global GROESSE_PT
+        GROESSE_PT = 11 if d == 0 else max(7, min(20, GROESSE_PT + d))
+        self.schrift = Pango.FontDescription.from_string(f"{SCHRIFT} {GROESSE_PT}")
+        self.liste_w.metrik()
+        self.neu_zeichnen()
+
+    # ── Chooser ──
+    def filter_gewechselt(self, dd, _p):
+        self.portal_filter = self.chooser["filters"][dd.get_selected()]
+        self.anwenden(self.aktuell().name if self.aktuell() else None)
+
+    def waehlen(self):
+        c = self.chooser
+        if not c:
+            return
+        if c["modus"] == "open":
+            if c.get("directory"):
+                e = self.aktuell()
+                ziel = [e.pfad] if (e and e.ordner and self.markiert) else [self.ordner]
+                if self.markiert:
+                    ziel = sorted(p for p in self.markiert if p.is_dir())
+                self.fertig([uri(p) for p in ziel])
+                return
+            if self.markiert and c.get("multiple"):
+                z = sorted((p for p in self.markiert if not p.is_dir()), key=lambda p: natkey(p.name))
+            else:
+                e = self.aktuell()
+                if e and e.ordner:
+                    self.wechsel(e.pfad)
                     return
-                elif k in ("up", "k"):
-                    self.bewege(-1)
-                elif k in ("down", "j"):
-                    self.bewege(1)
-                elif k == "pgup":
-                    self.bewege(-seite)
-                elif k == "pgdn":
-                    self.bewege(seite)
-                elif k in ("home", "g"):
-                    self.wahl = 0
-                elif k in ("end", "G"):
-                    self.wahl = max(len(self.liste) - 1, 0)
-                elif k in ("enter", "right", "l"):
-                    self.oeffnen()
-                elif k in ("left", "h", "bs"):
-                    self.hoch()
-                elif k == "~":
-                    self.wechsel(Path.home())
-                    self.markiert.clear()
-                elif k == ".":
-                    self.versteckt = not self.versteckt
-                    self.neu_laden()
-                elif k == "/":
-                    self.filtern()
-                elif k == "esc":
-                    if self.filter:
-                        self.filter = ""
-                        self.anwenden(self.aktuell().name if self.aktuell() else None)
-                    elif self.markiert:
-                        self.markiert.clear()
-                elif k == " ":
-                    self.markieren()
-                elif k == "y":
-                    self.ablegen("kopie")
-                elif k == "x":
-                    self.ablegen("schnitt")
-                elif k == "p":
-                    self.einfuegen()
-                elif k == "r":
-                    self.umbenennen()
-                elif k == "n":
-                    self.neuer_ordner()
-                elif k in ("d", "del"):
-                    self.papierkorb()
-                self.zeichnen()
-        finally:
-            self.t.aus()
+                z = [e.pfad] if e else []
+            if not z:
+                self.melde("erst eine Datei wählen", ROT)
+                return
+            self.fertig([uri(p) for p in z])
+            return
+        if c["modus"] == "saves":
+            self.fertig([uri(self.ordner / sauber(n)) for n in c.get("files", [])] or [uri(self.ordner)])
+            return
+        # save
+        name = self.name_feld.get_text().strip()
+        if not name:
+            self.melde("erst einen Namen eingeben", ROT)
+            self.name_feld.grab_focus()
+            return
+        p = Path(os.path.expanduser(name))
+        if not p.is_absolute():
+            p = self.ordner / p
+        if p.is_dir():
+            self.wechsel(p)
+            self.name_feld.set_text("")
+            return
+        if not p.parent.is_dir():
+            self.melde(f"ordner gibt es nicht: {kurzpfad(p.parent)}", ROT)
+            return
+        if p.exists():
+            self.frage(f"„{p.name}“ gibt es schon – überschreiben?", lambda: self.fertig([uri(p)]))
+            return
+        self.fertig([uri(p)])
+
+    def fertig(self, uris):
+        if self.erledigt:
+            return
+        self.erledigt = True
+        self.chooser["fertig"](uris, self.portal_filter)
+        self.destroy()
+
+    def abbrechen(self):
+        if self.chooser and not self.erledigt:
+            self.erledigt = True
+            self.chooser["fertig"](None, None)
+        self.destroy()
+
+    def schliesst(self, *_):
+        if self.chooser and not self.erledigt:
+            self.erledigt = True
+            self.chooser["fertig"](None, None)
+        if self.monitor:
+            self.monitor.cancel()
+        return False
+
+
+# ── Portal (org.freedesktop.impl.portal.FileChooser) ────────────────────
+PORTAL_XML = """
+<node>
+  <interface name="org.freedesktop.impl.portal.FileChooser">
+    <method name="OpenFile">
+      <arg type="o" name="handle" direction="in"/><arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/><arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/><arg type="a{sv}" name="results" direction="out"/>
+    </method>
+    <method name="SaveFile">
+      <arg type="o" name="handle" direction="in"/><arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/><arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/><arg type="a{sv}" name="results" direction="out"/>
+    </method>
+    <method name="SaveFiles">
+      <arg type="o" name="handle" direction="in"/><arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/><arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/><arg type="a{sv}" name="results" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.impl.portal.Request">
+    <method name="Close"/>
+  </interface>
+</node>
+"""
+
+
+def bytepfad(v):
+    if v is None:
+        return None
+    b = bytes(v).rstrip(b"\0")
+    return b.decode("utf-8", "replace") if b else None
+
+
+class Portal:
+    def __init__(self):
+        self.info = Gio.DBusNodeInfo.new_for_xml(PORTAL_XML)
+        self.offen = {}   # handle -> (fenster, reg_id)
+        self.letzter = Path.home()
+        self.conn = None
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.impl.portal.desktop.saos",
+                         Gio.BusNameOwnerFlags.NONE, self.bus_da, None,
+                         lambda *_: (print("saos-files: Busname weg", file=sys.stderr), loop.quit()))
+
+    def bus_da(self, conn, _name):
+        self.conn = conn
+        conn.register_object("/org/freedesktop/portal/desktop", self.info.interfaces[0], self.aufruf, None, None)
+
+    def aufruf(self, conn, sender, pfad, iface, methode, params, inv):
+        handle, app_id, parent, titel, opt = params.unpack()
+        modus = {"OpenFile": "open", "SaveFile": "save", "SaveFiles": "saves"}[methode]
+        filters = [(n, [(int(t), m) for t, m in f]) for n, f in opt.get("filters", [])]
+        cf = opt.get("current_filter")
+        if cf:
+            cf = (cf[0], [(int(t), m) for t, m in cf[1]])
+        start = bytepfad(opt.get("current_folder")) or str(self.letzter)
+        cfile = bytepfad(opt.get("current_file"))
+        name = opt.get("current_name") or ""
+        if cfile:
+            start = cfile
+            name = name or Path(cfile).name
+        auswahl = opt.get("choices")
+
+        def fertig(uris, filt):
+            fenster_reg = self.offen.pop(handle, None)
+            if fenster_reg and fenster_reg[1]:
+                conn.unregister_object(fenster_reg[1])
+            if uris is None:
+                inv.return_value(GLib.Variant("(ua{sv})", (1, {})))
+                return
+            try:
+                self.letzter = Path(unquote(urlparse(uris[0]).path))
+                if not self.letzter.is_dir():
+                    self.letzter = self.letzter.parent
+            except (IndexError, ValueError):
+                pass
+            res = {"uris": GLib.Variant("as", uris)}
+            if filt:
+                res["current_filter"] = GLib.Variant("(sa(us))", filt)
+            if auswahl:
+                res["choices"] = GLib.Variant("a(ss)", [(c[0], c[3]) for c in auswahl])
+            inv.return_value(GLib.Variant("(ua{sv})", (0, res)))
+
+        chooser = {"modus": modus, "titel": titel, "multiple": bool(opt.get("multiple")),
+                   "directory": bool(opt.get("directory")), "filters": filters, "current_filter": cf,
+                   "current_name": name, "accept_label": opt.get("accept_label"),
+                   "files": [bytepfad(f) for f in opt.get("files", [])], "fertig": fertig}
+        w = Fenster(start, chooser)
+        reg = 0
+        try:
+            reg = conn.register_object(handle, self.info.interfaces[1],
+                                       lambda *a: (w.abbrechen(), a[-1].return_value(None)), None, None)
+        except GLib.Error:
+            pass
+        self.offen[handle] = (w, reg)
+        w.present()
+
+
+# ── Start ───────────────────────────────────────────────────────────────
+def css_laden():
+    p = Gtk.CssProvider()
+    p.load_from_string(CSS)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p,
+                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    s = Gtk.Settings.get_default()
+    if s:
+        try:
+            s.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
+        except (AttributeError, TypeError):
+            s.set_property("gtk-application-prefer-dark-theme", True)
+
+
+loop = GLib.MainLoop()
 
 
 def main():
-    arg = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
-    if arg.startswith("file://"):
-        from urllib.parse import unquote, urlparse
-        arg = unquote(urlparse(arg).path)
+    if PORTAL:
+        GLib.set_prgname("saos-files-dialog")
+        Gtk.init()
+        css_laden()
+        Portal()
+        loop.run()
+        return
+    GLib.set_prgname("saos-files")
+    Gtk.init()
+    css_laden()
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    arg = pfad_aus(args[0]) if args else os.getcwd()
     if not os.path.exists(arg):
         arg = os.path.expanduser("~")
-    Explorer(arg).los()
+    w = Fenster(arg)
+    w.connect("destroy", lambda *_: loop.quit())
+    w.present()
+    loop.run()
 
 
 if __name__ == "__main__":

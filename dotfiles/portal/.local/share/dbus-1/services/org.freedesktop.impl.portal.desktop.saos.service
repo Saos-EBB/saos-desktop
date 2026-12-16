@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.saos
+Exec=/bin/false
+SystemdService=xdg-desktop-portal-saos.service

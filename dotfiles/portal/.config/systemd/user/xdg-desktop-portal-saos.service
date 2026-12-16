@@ -1,0 +1,10 @@
+[Unit]
+Description=SAOS Files als Öffnen/Speichern-Dialog (xdg-desktop-portal FileChooser)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.saos
+ExecStart=%h/.local/bin/saos-files --portal
+Restart=on-failure
