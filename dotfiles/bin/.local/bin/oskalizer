@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# oskalizer (Meta+O über saos-oskalizer): startet ~/dev/oskalizer/oskalizer.py (eigenes Repo).
+# Braucht die Gruppe input für /dev/input; kennt die laufende Sitzung sie noch nicht, springt sg ein.
+set -euo pipefail
+APP="$HOME/dev/oskalizer/oskalizer.py"
+[ -f "$APP" ] || { echo "oskalizer fehlt: $APP (git clone Saos-EBB/oskalizer ~/dev/oskalizer)" >&2; exit 1; }
+if id -nG | grep -qw input; then
+  exec python3 "$APP" "$@"
+elif id -nG "$USER" | grep -qw input; then
+  exec sg input -c "python3 '$APP' $*"
+else
+  echo "Nicht in der Gruppe input – ohne die geht /dev/input nicht:" >&2
+  echo "  sudo usermod -aG input \$USER   (danach neu anmelden)" >&2
+  exit 1
+fi
