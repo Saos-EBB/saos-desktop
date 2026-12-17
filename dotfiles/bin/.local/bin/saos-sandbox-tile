@@ -19,6 +19,7 @@
 #         d Denken-Ansicht: Live-Feed aus Reasoning, Antwort-Text und Werkzeugaufrufen
 #           (folgt automatisch dem Ende; ↑/Bild↑ hält an, G oder f folgt wieder, g Anfang, d/Esc zurück).
 #         Befehle gehen nur an den Container llm-sandbox.
+# Läuft auch als Tab 1 in saos-v-tile (Meta+V).
 # Test: `saos-sandbox-tile --einmal` druckt einen Stand.
 #   SAOS_SANDBOX_DIR=/pfad       statt ~/sandbox (Testdaten)
 #   SAOS_SANDBOX_CONTAINER=name  anderer Container (nur zum Testen mit einem Wegwerf-Container)
@@ -990,30 +991,30 @@ def befehl(zs, aktion, melde):
     threading.Thread(target=lauf, daemon=True).start()
 
 
-def main():
-    fd = sys.stdin.fileno()
-    alt_tty = termios.tcgetattr(fd)
-    tty.setcbreak(fd)
-    neu = termios.tcgetattr(fd)
-    neu[3] &= ~termios.ECHO
-    termios.tcsetattr(fd, termios.TCSADRAIN, neu)
-    out = sys.stdout
-    out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
-    zs = Zustand()
-    zs.c.start()
-    ui = {"meldung": "", "bis": 0.0, "kill": 0.0, "ansicht": "haupt", "oben": 0, "folgen": True}
+class SandboxAnsicht:
+    """Die ganze Kachel ohne tty: Zustand, Unteransichten (haupt/antwort/denken) und Tasten.
+    Der Aufrufer (main() oder saos-v-tile) besitzt tty, select-Schleife und Zeichnen."""
 
-    def melde(text, farbe=TEXT, sek=3):
-        ui["meldung"], ui["bis"] = farbe + text + AUS, time.monotonic() + sek
+    def __init__(self):
+        self.zs = Zustand()
+        self.ui = {"meldung": "", "bis": 0.0, "kill": 0.0, "ansicht": "haupt", "oben": 0, "folgen": True}
+        self.h = 31
 
-    def melde_container(text):
-        melde(f"{NAME}: {text}", ROT if text.startswith("fehl") else TEXT)
+    def start(self):
+        self.zs.c.start()
 
-    def zeichnen(*_):
-        try:
-            w, h = os.get_terminal_size()
-        except OSError:
-            w, h = 86, 31
+    def tick(self):
+        self.zs.aktualisieren()
+
+    def melde(self, text, farbe=TEXT, sek=3):
+        self.ui["meldung"], self.ui["bis"] = farbe + text + AUS, time.monotonic() + sek
+
+    def melde_container(self, text):
+        self.melde(f"{NAME}: {text}", ROT if text.startswith("fehl") else TEXT)
+
+    def bild(self, w, h):
+        zs, ui = self.zs, self.ui
+        self.h = h
         if ui["ansicht"] == "antwort":
             s, ui["oben"] = antwort_bild(zs.aufgabe, zs.strom, w, h, ui["oben"])
         elif ui["ansicht"] == "denken":
@@ -1026,7 +1027,91 @@ def main():
             else:
                 hinweis = STANDARD_HINWEIS
             s = zs.bild(w, h, hinweis)
-        out.write(s)
+        return s
+
+    def taste(self, daten):
+        """Eine Eingabe (Bytes). Gibt "zu" zurück, wenn die Kachel schließen soll, sonst None.
+        Ein einzelnes b"\\x1b" meint: Der Aufrufer hat schon 50 ms auf Folgebytes gewartet."""
+        zs, ui = self.zs, self.ui
+        if daten == b"\x1b":
+            if ui["ansicht"] in ("antwort", "denken"):
+                ui["ansicht"] = "haupt"
+                return None
+            return "zu"
+        if ui["ansicht"] in ("antwort", "denken"):
+            dk = ui["ansicht"] == "denken"
+            seite = max(1, self.h - 5)
+            if daten in ((b"d", b"D") if dk else (b"l", b"L")) + (b"q", b"Q"):
+                ui["ansicht"] = "haupt"
+            elif daten in (b"\x1b[A", b"\x1bOA", b"k", b"\x1b[5~", b"b", b"\x1b[H", b"\x1bOH", b"g"):
+                if dk and ui["folgen"]:  # beim Anhalten von der aktuellen Endposition aus weiterscrollen
+                    ui["folgen"] = False
+                if daten in (b"\x1b[A", b"\x1bOA", b"k"):
+                    ui["oben"] -= 1
+                elif daten in (b"\x1b[5~", b"b"):
+                    ui["oben"] -= seite
+                else:
+                    ui["oben"] = 0
+            elif daten in (b"\x1b[B", b"\x1bOB", b"j"):
+                ui["oben"] += 1
+            elif daten in (b"\x1b[6~", b" "):
+                ui["oben"] += seite
+            elif daten in (b"\x1b[F", b"\x1bOF", b"G", b"f"):
+                ui["oben"] = 10 ** 9
+                ui["folgen"] = True
+            ui["oben"] = max(0, ui["oben"])
+            return None
+        st = zs.c.stand
+        da = st.get("da")
+        if daten in (b"q", b"Q"):
+            return "zu"
+        if daten == b"l":
+            ui["ansicht"], ui["oben"] = "antwort", 0
+        elif daten in (b"d", b"D"):
+            ui["ansicht"], ui["oben"], ui["folgen"] = "denken", 0, True
+        elif daten == b"p":
+            if da and st.get("state") == "running":
+                befehl(zs, "pause", self.melde_container); self.melde("pausiere …")
+            else:
+                self.melde("Container ist schon pausiert" if da and st.get("state") == "paused"
+                           else "Container läuft nicht", GRAU)
+        elif daten == b"w":
+            if da and st.get("state") == "paused":
+                befehl(zs, "unpause", self.melde_container); self.melde("weiter …")
+            else:
+                self.melde("Container ist nicht pausiert", GRAU)
+        elif daten == b"x":
+            if not da or st.get("state") not in ("running", "paused"):
+                self.melde("Container läuft nicht", GRAU)
+                ui["kill"] = 0.0
+            elif time.monotonic() < ui["kill"]:
+                ui["kill"] = 0.0
+                befehl(zs, "kill", self.melde_container); self.melde("stoppe …", ROT)
+            else:
+                ui["kill"] = time.monotonic() + 3
+        if daten != b"x":
+            ui["kill"] = 0.0
+        return None
+
+
+def main():
+    fd = sys.stdin.fileno()
+    alt_tty = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    neu = termios.tcgetattr(fd)
+    neu[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSADRAIN, neu)
+    out = sys.stdout
+    out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
+    ansicht = SandboxAnsicht()
+    ansicht.start()
+
+    def zeichnen(*_):
+        try:
+            w, h = os.get_terminal_size()
+        except OSError:
+            w, h = 86, 31
+        out.write(ansicht.bild(w, h))
         out.flush()
 
     signal.signal(signal.SIGWINCH, zeichnen)
@@ -1035,7 +1120,7 @@ def main():
         while True:
             jetzt = time.monotonic()
             if jetzt >= naechster:
-                zs.aktualisieren()
+                ansicht.tick()
                 naechster = jetzt + 1.0
                 zeichnen()
             r, _, _ = select.select([fd], [], [], max(0.0, naechster - time.monotonic()))
@@ -1044,69 +1129,10 @@ def main():
             daten = os.read(fd, 64)
             if daten == b"\x1b":
                 r, _, _ = select.select([fd], [], [], 0.05)
-                if not r:
-                    if ui["ansicht"] in ("antwort", "denken"):
-                        ui["ansicht"] = "haupt"; zeichnen(); continue
-                    return
-                daten += os.read(fd, 64)
-            if ui["ansicht"] in ("antwort", "denken"):
-                dk = ui["ansicht"] == "denken"
-                try:
-                    h = os.get_terminal_size()[1]
-                except OSError:
-                    h = 31
-                seite = max(1, h - 5)
-                if daten in ((b"d", b"D") if dk else (b"l", b"L")) + (b"q", b"Q"):
-                    ui["ansicht"] = "haupt"
-                elif daten in (b"\x1b[A", b"\x1bOA", b"k", b"\x1b[5~", b"b", b"\x1b[H", b"\x1bOH", b"g"):
-                    if dk and ui["folgen"]:  # beim Anhalten von der aktuellen Endposition aus weiterscrollen
-                        ui["folgen"] = False
-                    if daten in (b"\x1b[A", b"\x1bOA", b"k"):
-                        ui["oben"] -= 1
-                    elif daten in (b"\x1b[5~", b"b"):
-                        ui["oben"] -= seite
-                    else:
-                        ui["oben"] = 0
-                elif daten in (b"\x1b[B", b"\x1bOB", b"j"):
-                    ui["oben"] += 1
-                elif daten in (b"\x1b[6~", b" "):
-                    ui["oben"] += seite
-                elif daten in (b"\x1b[F", b"\x1bOF", b"G", b"f"):
-                    ui["oben"] = 10 ** 9
-                    ui["folgen"] = True
-                ui["oben"] = max(0, ui["oben"])
-                zeichnen()
-                continue
-            st = zs.c.stand
-            da = st.get("da")
-            if daten in (b"q", b"Q"):
+                if r:
+                    daten += os.read(fd, 64)
+            if ansicht.taste(daten) == "zu":
                 return
-            if daten == b"l":
-                ui["ansicht"], ui["oben"] = "antwort", 0
-            elif daten in (b"d", b"D"):
-                ui["ansicht"], ui["oben"], ui["folgen"] = "denken", 0, True
-            elif daten == b"p":
-                if da and st.get("state") == "running":
-                    befehl(zs, "pause", melde_container); melde("pausiere …")
-                else:
-                    melde("Container ist schon pausiert" if da and st.get("state") == "paused"
-                          else "Container läuft nicht", GRAU)
-            elif daten == b"w":
-                if da and st.get("state") == "paused":
-                    befehl(zs, "unpause", melde_container); melde("weiter …")
-                else:
-                    melde("Container ist nicht pausiert", GRAU)
-            elif daten == b"x":
-                if not da or st.get("state") not in ("running", "paused"):
-                    melde("Container läuft nicht", GRAU)
-                    ui["kill"] = 0.0
-                elif time.monotonic() < ui["kill"]:
-                    ui["kill"] = 0.0
-                    befehl(zs, "kill", melde_container); melde("stoppe …", ROT)
-                else:
-                    ui["kill"] = time.monotonic() + 3
-            if daten != b"x":
-                ui["kill"] = 0.0
             zeichnen()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, alt_tty)

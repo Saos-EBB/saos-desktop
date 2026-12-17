@@ -1,0 +1,7 @@
+{"type":"launched"}
+{"type":"started","key":"v2:w1","agentId":"w1","label":"sichten:eins","phase":"Sichten"}
+{"type":"result","key":"v2:w1","agentId":"w1","result":"GEHEIMES ERGEBNIS nicht im Stand"}
+{"type":"started","key":"v2:w2","agentId":"w2","label":"sichten:zwei","phase":"Sichten"}
+{"type":"result","key":"v2:w2","agentId":"w2","result":"GEHEIMES ERGEBNIS nicht im Stand"}
+{"type":"started","key":"v2:w3","agentId":"w3","label":"bauen:drei","phase":"Bauen"}
+{"type":"started","key":"v2:w4","agentId":"w4","label":"bauen:vier","phase":"Bauen"}

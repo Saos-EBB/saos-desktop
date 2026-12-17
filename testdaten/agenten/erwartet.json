@@ -1,0 +1,285 @@
+{
+ "fehler": [],
+ "fenster_s": 86400,
+ "sessions": [
+  {
+   "cache_lesen": 3000,
+   "cwd": "/home/demo/dev/alpha",
+   "id": "aaaaaaaa-0000-4000-8000-000000000001",
+   "kompaktiert": 1,
+   "kontext": 2025,
+   "laeuft": true,
+   "letzte_aktivitaet": 1797499995.0,
+   "letztes_werkzeug": "Read src/app.ts",
+   "modell": "claude-demo-1",
+   "pid": 1111,
+   "projekt": "alpha",
+   "start": 1797497000.0,
+   "status": "busy",
+   "subagents": [
+    {
+     "aktiv": true,
+     "beschreibung": "Demo-Subagent s2",
+     "id": "s2",
+     "laeuft": true,
+     "letzte_aktivitaet": 1797499970.0,
+     "letztes_werkzeug": "Edit z/datei.ts",
+     "modell": "claude-demo-2",
+     "start": 1797499400.0,
+     "tokens": 890,
+     "typ": "bauer"
+    },
+    {
+     "aktiv": false,
+     "beschreibung": "Demo-Subagent s1",
+     "id": "s1",
+     "laeuft": false,
+     "letzte_aktivitaet": 1797496000.0,
+     "letztes_werkzeug": "Edit z/datei.ts",
+     "modell": "claude-demo-2",
+     "start": 1797495500.0,
+     "tokens": 779,
+     "typ": "pruefer"
+    }
+   ],
+   "titel": "Alpha Demo Sitzung",
+   "tokens": 215,
+   "workflows": [
+    "wf_test-fertig",
+    "wf_test-laeuft"
+   ]
+  },
+  {
+   "cache_lesen": 300,
+   "cwd": "/home/demo/dev/beta",
+   "id": "bbbbbbbb-0000-4000-8000-000000000002",
+   "kompaktiert": 0,
+   "kontext": 333,
+   "laeuft": false,
+   "letzte_aktivitaet": 1797496400.0,
+   "letztes_werkzeug": null,
+   "modell": "claude-demo-1",
+   "pid": null,
+   "projekt": "beta",
+   "start": 1797491000.0,
+   "status": "zu",
+   "subagents": [],
+   "titel": "x Beta Erstprompt der Fixture",
+   "tokens": 40,
+   "workflows": [
+    "wf_test-abbruch"
+   ]
+  }
+ ],
+ "summe": {
+  "agents_laufen": 3,
+  "cache_lesen": 3300,
+  "sessions": 2,
+  "sessions_busy": 1,
+  "sessions_laufen": 1,
+  "tokens": 16587,
+  "workflows": 3,
+  "workflows_laufen": 1
+ },
+ "version": 1,
+ "workflows": [
+  {
+   "agents": [
+    {
+     "aktiv": false,
+     "dauer": 600.0,
+     "id": "w1",
+     "label": "sichten:eins",
+     "letzte_aktivitaet": 1797499100.0,
+     "letztes_werkzeug": "Bash echo hallo welt echo hallo welt echo hallo welt e…",
+     "modell": "claude-demo-3",
+     "phase": "Sichten",
+     "start": 1797498500.0,
+     "status": "fertig",
+     "tokens": 232,
+     "werkzeuge": 2
+    },
+    {
+     "aktiv": false,
+     "dauer": 700.0,
+     "id": "w2",
+     "label": "sichten:zwei",
+     "letzte_aktivitaet": 1797499300.0,
+     "letztes_werkzeug": "Bash echo hallo welt echo hallo welt echo hallo welt e…",
+     "modell": "claude-demo-3",
+     "phase": "Sichten",
+     "start": 1797498600.0,
+     "status": "fertig",
+     "tokens": 462,
+     "werkzeuge": 2
+    },
+    {
+     "aktiv": true,
+     "dauer": 1300.0,
+     "id": "w3",
+     "label": "bauen:drei",
+     "letzte_aktivitaet": 1797499990.0,
+     "letztes_werkzeug": "Grep muster",
+     "modell": "claude-demo-3",
+     "phase": "Bauen",
+     "start": 1797498700.0,
+     "status": "laeuft",
+     "tokens": 692,
+     "werkzeuge": 3
+    },
+    {
+     "aktiv": false,
+     "dauer": 1200.0,
+     "id": "w4",
+     "label": "bauen:vier",
+     "letzte_aktivitaet": 1797499800.0,
+     "letztes_werkzeug": "Bash echo hallo welt echo hallo welt echo hallo welt e…",
+     "modell": "claude-demo-3",
+     "phase": "Bauen",
+     "start": 1797498800.0,
+     "status": "laeuft",
+     "tokens": 922,
+     "werkzeuge": 2
+    }
+   ],
+   "agents_fertig": 2,
+   "agents_gesamt": 4,
+   "agents_laufend": 2,
+   "dauer": 2000.0,
+   "name": "demo-lauf",
+   "phase_aktuell": 1,
+   "phasen": [
+    {
+     "fertig": 2,
+     "gesamt": 2,
+     "laufend": 0,
+     "titel": "Sichten"
+    },
+    {
+     "fertig": 0,
+     "gesamt": 2,
+     "laufend": 2,
+     "titel": "Bauen"
+    },
+    {
+     "fertig": 0,
+     "gesamt": 0,
+     "laufend": 0,
+     "titel": "Review"
+    }
+   ],
+   "projekt": "alpha",
+   "run_id": "wf_test-laeuft",
+   "session_id": "aaaaaaaa-0000-4000-8000-000000000001",
+   "start": 1797498000.0,
+   "status": "laeuft",
+   "task_id": "tlauf0001",
+   "tokens": 2308,
+   "werkzeuge": 9,
+   "ziel": "Demo-Lauf mit drei Phasen, 'Anfuehrung' und \"Escape\""
+  },
+  {
+   "agents": [
+    {
+     "aktiv": false,
+     "dauer": 600.0,
+     "id": "e1",
+     "label": "eins:a",
+     "letzte_aktivitaet": 1797491600.0,
+     "letztes_werkzeug": "Read",
+     "modell": "claude-demo-3",
+     "phase": "Eins",
+     "start": 1797491000.0,
+     "status": "fertig",
+     "tokens": 5000,
+     "werkzeuge": 4
+    },
+    {
+     "aktiv": false,
+     "dauer": 900.0,
+     "id": "e2",
+     "label": "zwei:b",
+     "letzte_aktivitaet": 1797492900.0,
+     "letztes_werkzeug": "Bash",
+     "modell": "claude-demo-3",
+     "phase": "Zwei",
+     "start": 1797492000.0,
+     "status": "fertig",
+     "tokens": 7345,
+     "werkzeuge": 5
+    }
+   ],
+   "agents_fertig": 2,
+   "agents_gesamt": 2,
+   "agents_laufend": 0,
+   "dauer": 1800.0,
+   "name": "demo-fertig",
+   "phase_aktuell": null,
+   "phasen": [
+    {
+     "fertig": 1,
+     "gesamt": 1,
+     "laufend": 0,
+     "titel": "Eins"
+    },
+    {
+     "fertig": 1,
+     "gesamt": 1,
+     "laufend": 0,
+     "titel": "Zwei"
+    }
+   ],
+   "projekt": "alpha",
+   "run_id": "wf_test-fertig",
+   "session_id": "aaaaaaaa-0000-4000-8000-000000000001",
+   "start": 1797491000.0,
+   "status": "fertig",
+   "task_id": "tfertig01",
+   "tokens": 12345,
+   "werkzeuge": 9,
+   "ziel": "Fertiger Demo-Lauf"
+  },
+  {
+   "agents": [
+    {
+     "aktiv": false,
+     "dauer": 5100.0,
+     "id": "b1",
+     "label": "alpha:eins",
+     "letzte_aktivitaet": 1797495000.0,
+     "letztes_werkzeug": "Read q/r.ts",
+     "modell": "claude-demo-3",
+     "phase": "Start",
+     "start": 1797494900.0,
+     "status": "laeuft",
+     "tokens": 10,
+     "werkzeuge": 1
+    }
+   ],
+   "agents_fertig": 0,
+   "agents_gesamt": 1,
+   "agents_laufend": 1,
+   "dauer": 10800.0,
+   "name": "demo-abbruch",
+   "phase_aktuell": null,
+   "phasen": [
+    {
+     "fertig": 0,
+     "gesamt": 1,
+     "laufend": 1,
+     "titel": "Start"
+    }
+   ],
+   "projekt": "beta",
+   "run_id": "wf_test-abbruch",
+   "session_id": "bbbbbbbb-0000-4000-8000-000000000002",
+   "start": 1797484200.0,
+   "status": "abgebrochen",
+   "task_id": "tabbr0001",
+   "tokens": 10,
+   "werkzeuge": 1,
+   "ziel": "Abgebrochener Demo-Lauf"
+  }
+ ],
+ "zeit": 1797500000.0
+}

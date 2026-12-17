@@ -1,0 +1,859 @@
+#!/usr/bin/env python3
+# AGENTEN-Daten für die Meta+V-Kachel (saos-v-tile): welche Claude-Code-Sessions, Subagents und Workflows
+# laufen gerade, mit Tokens, Ziel und letzter Aktivität. Alles nur lesend, inkrementell, nur Standardbibliothek.
+#
+# Woher die Zahlen kommen (P = ~/.claude/projects/<projDir>/<sessionId>):
+#   Session lebt   ~/.claude/sessions/<pid>.json (pid, sessionId, cwd, startedAt, procStart, name, status);
+#                  lebt, wenn /proc/<pid>/stat existiert und Feld 22 (nach der letzten ')') == procStart
+#                  (wie agentd.ts in agent-tile). *.key-Dateien werden ignoriert.
+#   Session        P.jsonl, nur wenn der Prozess lebt oder die Datei < 24 h alt ist. Gezählt werden nur
+#                  assistant-Zeilen der Hauptkette (isSidechain false), je message.id einmal.
+#   Subagents      P/subagents/agent-<id>.meta.json + agent-<id>.jsonl (ohne den Ordner workflows).
+#   Workflows      P/subagents/workflows/<runId>/journal.jsonl (started/result), agent-<id>.{meta.json,jsonl};
+#                  Skript-Meta (Name, Beschreibung, Phasen) aus P/workflows/scripts/<name>-<runId>.js, nur
+#                  geparst, nie ausgeführt; fertige Läufe aus P/workflows/<runId>.json (End-JSON);
+#                  Task-Ausgabe /tmp/claude-<uid>/<projDir>/<sessionId>/tasks/<taskId>.output (> 0 B = beendet,
+#                  nur gelesen, wenn kein End-JSON da ist).
+# Token-Definitionen:
+#   Session tokens      input + cache_creation + output der Hauptkette (Cache-Lesen steht extra in cache_lesen)
+#   Session kontext     input + cache_creation + cache_read der letzten Hauptketten-Antwort
+#   Subagent/Agent      letzte Antwort: input + cache_creation + cache_read + output
+#   Workflow            End-JSON totalTokens, sonst Summe der Agents
+# Datenschutz: keine Prompts, Ergebnisse oder Tool-Inputs im Stand, nur gekürzte Kurzfelder.
+#
+# Aufruf: `saos-agenten-daten --json` druckt einen Stand (Schema version 1). In Python:
+#   Leser().lesen() -> dict; die Kachel lädt das Modul per SourceFileLoader.
+# Test-Variablen (alle optional):
+#   SAOS_AGENTEN_CLAUDE=/pfad   statt ~/.claude
+#   SAOS_AGENTEN_TMP=/pfad      statt /tmp/claude-<uid>
+#   SAOS_AGENTEN_PROC=/pfad     statt /proc
+#   SAOS_AGENTEN_JETZT=epoch    feste Uhrzeit
+# Fixture: testdaten/agenten/ (pruefen.sh kopiert sie nach /tmp, setzt die mtimes und vergleicht mit erwartet.json).
+import glob
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime
+
+FENSTER_S = 86400
+WARTET_S = 600
+AKTIV_AGENT_S = 120
+AKTIV_WF_AGENT_S = 60
+
+
+def kurz(text, n):
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def kurz_werkzeug(name, input):
+    """Kurze Anzeige eines Werkzeugaufrufs, max. 60 Zeichen."""
+    name = str(name or "")
+    inp = input if isinstance(input, dict) else {}
+    if name == "Bash":
+        beschr = inp.get("description")
+        if beschr:
+            text = name + ' "' + kurz(beschr, 200) + '"'
+        elif inp.get("command"):
+            text = name + " " + kurz(inp["command"], 50)
+        else:
+            text = name
+    elif inp.get("file_path"):
+        teile = [t for t in str(inp["file_path"]).split("/") if t]
+        text = name + " " + "/".join(teile[-2:])
+    elif inp.get("pattern"):
+        text = name + " " + kurz(inp["pattern"], 200)
+    else:
+        text = name
+    return kurz(text, 60)
+
+
+# ---------------------------------------------------------------- JS-Objektliteral (ohne Ausführung)
+
+class _JsFehler(Exception):
+    pass
+
+
+def _meta_ausschneiden(text):
+    m = re.search(r"export\s+const\s+meta\s*=\s*", text)
+    if not m:
+        raise _JsFehler("kein meta")
+    i = m.end()
+    if i >= len(text) or text[i] != "{":
+        raise _JsFehler("meta ist kein Objekt")
+    tiefe = 0
+    n = len(text)
+    j = i
+    while j < n:
+        c = text[j]
+        if c in "'\"`":
+            j = _string_ende(text, j)
+            continue
+        if text.startswith("//", j):
+            k = text.find("\n", j)
+            j = n if k < 0 else k
+            continue
+        if text.startswith("/*", j):
+            k = text.find("*/", j + 2)
+            j = n if k < 0 else k + 2
+            continue
+        if c in "{[(":
+            tiefe += 1
+        elif c in "}])":
+            tiefe -= 1
+            if tiefe == 0:
+                return text[i : j + 1]
+        j += 1
+    raise _JsFehler("meta nicht geschlossen")
+
+
+def _string_ende(text, i):
+    q = text[i]
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == q:
+            return j + 1
+        j += 1
+    raise _JsFehler("String nicht geschlossen")
+
+
+_ESC = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+
+
+class _JsParser:
+    def __init__(self, text):
+        self.t = text
+        self.i = 0
+
+    def ws(self):
+        t, n = self.t, len(self.t)
+        while self.i < n:
+            if t[self.i] in " \t\r\n﻿":
+                self.i += 1
+            elif t.startswith("//", self.i):
+                k = t.find("\n", self.i)
+                self.i = n if k < 0 else k
+            elif t.startswith("/*", self.i):
+                k = t.find("*/", self.i + 2)
+                self.i = n if k < 0 else k + 2
+            else:
+                break
+
+    def wert(self):
+        self.ws()
+        if self.i >= len(self.t):
+            raise _JsFehler("Ende")
+        c = self.t[self.i]
+        if c == "{":
+            return self.objekt()
+        if c == "[":
+            return self.liste()
+        if c in "'\"`":
+            return self.string()
+        m = re.compile(r"-?\d+(\.\d+)?([eE][+-]?\d+)?").match(self.t, self.i)
+        if m:
+            self.i = m.end()
+            s = m.group(0)
+            return float(s) if ("." in s or "e" in s or "E" in s) else int(s)
+        m = re.compile(r"[A-Za-z_$][\w$]*").match(self.t, self.i)
+        if m and m.group(0) in ("true", "false", "null"):
+            self.i = m.end()
+            return {"true": True, "false": False, "null": None}[m.group(0)]
+        raise _JsFehler("unerwartet bei %d" % self.i)
+
+    def string(self):
+        t = self.t
+        q = t[self.i]
+        self.i += 1
+        aus = []
+        while self.i < len(t):
+            c = t[self.i]
+            if c == "\\":
+                self.i += 1
+                e = t[self.i] if self.i < len(t) else ""
+                if e == "u":
+                    if t[self.i + 1 : self.i + 2] == "{":
+                        k = t.index("}", self.i)
+                        aus.append(chr(int(t[self.i + 2 : k], 16)))
+                        self.i = k + 1
+                    else:
+                        aus.append(chr(int(t[self.i + 1 : self.i + 5], 16)))
+                        self.i += 5
+                    continue
+                if e == "x":
+                    aus.append(chr(int(t[self.i + 1 : self.i + 3], 16)))
+                    self.i += 3
+                    continue
+                if e == "\n":
+                    self.i += 1
+                    continue
+                aus.append(_ESC.get(e, e))
+                self.i += 1
+                continue
+            if c == q:
+                self.i += 1
+                return "".join(aus)
+            if q == "`" and c == "$" and t[self.i + 1 : self.i + 2] == "{":
+                raise _JsFehler("Template mit ${}")
+            aus.append(c)
+            self.i += 1
+        raise _JsFehler("String offen")
+
+    def schluessel(self):
+        self.ws()
+        c = self.t[self.i : self.i + 1]
+        if c in ("'", '"'):
+            return self.string()
+        m = re.compile(r"[A-Za-z_$][\w$]*|\d+").match(self.t, self.i)
+        if not m:
+            raise _JsFehler("Schlüssel bei %d" % self.i)
+        self.i = m.end()
+        return m.group(0)
+
+    def objekt(self):
+        self.i += 1
+        d = {}
+        while True:
+            self.ws()
+            if self.t[self.i : self.i + 1] == "}":
+                self.i += 1
+                return d
+            k = self.schluessel()
+            self.ws()
+            if self.t[self.i : self.i + 1] != ":":
+                raise _JsFehler("':' erwartet")
+            self.i += 1
+            d[k] = self.wert()
+            self.ws()
+            c = self.t[self.i : self.i + 1]
+            if c == ",":
+                self.i += 1
+            elif c != "}":
+                raise _JsFehler("',' erwartet")
+
+    def liste(self):
+        self.i += 1
+        a = []
+        while True:
+            self.ws()
+            if self.t[self.i : self.i + 1] == "]":
+                self.i += 1
+                return a
+            a.append(self.wert())
+            self.ws()
+            c = self.t[self.i : self.i + 1]
+            if c == ",":
+                self.i += 1
+            elif c != "]":
+                raise _JsFehler("',' erwartet")
+
+
+def skript_meta(text):
+    """meta-Objekt aus dem Text eines Workflow-Skripts; wirft bei Fehlern."""
+    return _JsParser(_meta_ausschneiden(text)).wert()
+
+
+# ---------------------------------------------------------------- Hilfen
+
+def _iso(ts):
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _mtime(pfad):
+    try:
+        return os.stat(pfad).st_mtime
+    except OSError:
+        return None
+
+
+def _prompt_text(inhalt):
+    text = ""
+    if isinstance(inhalt, str):
+        text = inhalt
+    elif isinstance(inhalt, list):
+        for b in inhalt:
+            if isinstance(b, dict) and b.get("type") == "text":
+                text = str(b.get("text") or "")
+                break
+    if re.search(r"<(command-name|local-command-)", text):
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()[:60]
+
+
+_NOTIF_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+_NOTIF_ST = re.compile(r"<status>([^<]+)</status>")
+
+
+class Leser:
+    def __init__(self, claude_dir=None, tmp_dir=None, proc_dir=None):
+        env = os.environ.get
+        self.claude = claude_dir or env("SAOS_AGENTEN_CLAUDE") or os.path.expanduser("~/.claude")
+        self.tmp = tmp_dir or env("SAOS_AGENTEN_TMP") or "/tmp/claude-%d" % os.getuid()
+        self.proc = proc_dir or env("SAOS_AGENTEN_PROC") or "/proc"
+        self._dateien = {}   # pfad -> {size, zustand}
+        self._meta = {}      # pfad -> (mtime, inhalt)
+        self._skripte = {}   # pfad -> geparstes meta oder None
+        self._fehler = []
+        self._gesehen = set()
+
+    # -------------------------------------------------- Grundbausteine
+
+    def _fehl(self, text):
+        text = kurz(text, 120)
+        if text not in self._fehler and len(self._fehler) < 5:
+            self._fehler.append(text)
+
+    def _inkrementell(self, pfad, neu, zeile, filter_=None):
+        """Liest nur den neu angehängten Teil, verarbeitet vollständige Zeilen, gibt den Zustand zurück."""
+        self._gesehen.add(pfad)
+        try:
+            size = os.stat(pfad).st_size
+        except OSError:
+            return None
+        c = self._dateien.get(pfad)
+        if c is None or size < c["size"]:
+            c = {"size": 0, "zustand": neu()}
+            self._dateien[pfad] = c
+        if size == c["size"]:
+            return c["zustand"]
+        try:
+            with open(pfad, "rb") as f:
+                f.seek(c["size"])
+                daten = f.read(size - c["size"])
+        except OSError as e:
+            self._fehl("lesen %s: %s" % (os.path.basename(pfad), e.__class__.__name__))
+            return c["zustand"]
+        ende = daten.rfind(b"\n")
+        if ende < 0:
+            return c["zustand"]   # unvollständige Zeile: beim nächsten Mal nochmal
+        c["size"] += ende + 1
+        for roh in daten[:ende].split(b"\n"):
+            if not roh or (filter_ is not None and not filter_(roh, c["zustand"])):
+                continue
+            try:
+                eintrag = json.loads(roh)
+            except Exception:
+                continue
+            if isinstance(eintrag, dict):
+                try:
+                    zeile(c["zustand"], eintrag)
+                except Exception:
+                    self._fehl("Zeile in %s" % os.path.basename(pfad))
+        return c["zustand"]
+
+    def _json(self, pfad):
+        """Kleine JSON-Datei, nur neu gelesen, wenn sich die mtime ändert."""
+        self._gesehen.add(pfad)
+        mt = _mtime(pfad)
+        if mt is None:
+            return None
+        c = self._meta.get(pfad)
+        if c and c[0] == mt:
+            return c[1]
+        try:
+            with open(pfad, "rb") as f:
+                inhalt = json.loads(f.read())
+        except Exception:
+            inhalt = None
+            self._fehl("JSON %s" % os.path.basename(pfad))
+        self._meta[pfad] = (mt, inhalt)
+        return inhalt
+
+    def _lebt(self, info):
+        try:
+            pid = int(info["pid"])
+            with open("%s/%d/stat" % (self.proc, pid), "r") as f:
+                stat = f.read()
+            felder = stat[stat.rindex(")") + 2 :].split(" ")
+            return felder[19] == str(info.get("procStart"))
+        except Exception:
+            return False
+
+    # -------------------------------------------------- Transkript der Hauptkette
+
+    @staticmethod
+    def _neu_session():
+        return {"ids": set(), "tokens": 0, "cache_lesen": 0, "kontext": None, "modell": None,
+                "werkzeug": None, "kompaktiert": 0, "ai_titel": None, "prompt": None, "cwd": None,
+                "start": None, "launches": {}, "notifs": {}}
+
+    @staticmethod
+    def _filter_session(roh, z):
+        if (b'"type":"assistant"' in roh or b'"ai-title"' in roh or b"async_launched" in roh
+                or b"compact_boundary" in roh or b"task-notification" in roh):
+            return True
+        return z["prompt"] is None and b'"type":"user"' in roh
+
+    @staticmethod
+    def _zeile_session(z, e):
+        typ = e.get("type")
+        if z["cwd"] is None and e.get("cwd"):
+            z["cwd"] = str(e["cwd"])
+        if typ == "assistant":
+            if e.get("isSidechain"):
+                return
+            m = e.get("message") or {}
+            mid = m.get("id")
+            u = m.get("usage") or {}
+            if mid is None or mid not in z["ids"]:
+                if mid is not None:
+                    z["ids"].add(mid)
+                z["tokens"] += (int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                                + int(u.get("output_tokens") or 0))
+                z["cache_lesen"] += int(u.get("cache_read_input_tokens") or 0)
+                z["kontext"] = (int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                                + int(u.get("cache_read_input_tokens") or 0))
+            if m.get("model"):
+                z["modell"] = str(m["model"])
+            inhalt = m.get("content")
+            if isinstance(inhalt, list):
+                for b in inhalt:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        z["werkzeug"] = kurz_werkzeug(b.get("name"), b.get("input"))
+        elif typ == "ai-title":
+            if e.get("aiTitle"):
+                z["ai_titel"] = kurz(e["aiTitle"], 60)
+        elif typ == "system":
+            if e.get("subtype") == "compact_boundary":
+                z["kompaktiert"] += 1
+        elif typ == "queue-operation":
+            c = e.get("content")
+            if isinstance(c, str) and "<task-notification>" in c:
+                i, s = _NOTIF_ID.search(c), _NOTIF_ST.search(c)
+                if i and s:
+                    z["notifs"][i.group(1).strip()] = s.group(1).strip()
+        elif typ == "user":
+            r = e.get("toolUseResult")
+            if isinstance(r, dict) and r.get("status") == "async_launched" and r.get("taskType") == "local_workflow":
+                if r.get("runId"):
+                    z["launches"][str(r["runId"])] = {
+                        "task_id": r.get("taskId"), "name": r.get("workflowName"),
+                        "ts": _iso(e.get("timestamp")), "summary": r.get("summary")}
+            if z["start"] is None and e.get("timestamp"):
+                z["start"] = _iso(e.get("timestamp"))
+            if z["prompt"] is None and not e.get("isMeta") and not e.get("isSidechain"):
+                t = _prompt_text((e.get("message") or {}).get("content"))
+                if t:
+                    z["prompt"] = t
+
+    # -------------------------------------------------- Agent-Transkripte
+
+    @staticmethod
+    def _neu_agent():
+        return {"tools": set(), "tokens": 0, "modell": None, "werkzeug": None}
+
+    @staticmethod
+    def _filter_agent(roh, z):
+        return b'"type":"assistant"' in roh
+
+    @staticmethod
+    def _zeile_agent(z, e):
+        if e.get("type") != "assistant":
+            return
+        m = e.get("message") or {}
+        u = m.get("usage")
+        if isinstance(u, dict):
+            z["tokens"] = (int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                           + int(u.get("cache_read_input_tokens") or 0) + int(u.get("output_tokens") or 0))
+        if m.get("model"):
+            z["modell"] = str(m["model"])
+        inhalt = m.get("content")
+        if isinstance(inhalt, list):
+            for b in inhalt:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    z["tools"].add(b.get("id") or id(b))
+                    z["werkzeug"] = kurz_werkzeug(b.get("name"), b.get("input"))
+
+    def _agent_jsonl(self, pfad):
+        z = self._inkrementell(pfad, self._neu_agent, self._zeile_agent, self._filter_agent)
+        return z or self._neu_agent()
+
+    # -------------------------------------------------- Workflow-Journal
+
+    @staticmethod
+    def _neu_journal():
+        return {"agents": {}, "letzte_phase": None}
+
+    @staticmethod
+    def _zeile_journal(z, e):
+        key = e.get("key")
+        if e.get("type") == "started" and key:
+            a = z["agents"].setdefault(key, {"id": None, "label": "", "phase": "", "fertig": False})
+            a["id"] = e.get("agentId") or a["id"]
+            a["label"] = kurz(e.get("label"), 48)
+            a["phase"] = str(e.get("phase") or "")
+            a["fertig"] = False
+            z["letzte_phase"] = a["phase"]
+        elif e.get("type") == "result" and key and key in z["agents"]:
+            z["agents"][key]["fertig"] = True
+
+    # -------------------------------------------------- Hauptlauf
+
+    def lesen(self, jetzt=None):
+        if jetzt is None:
+            try:
+                jetzt = float(os.environ["SAOS_AGENTEN_JETZT"])
+            except (KeyError, ValueError):
+                jetzt = time.time()
+        self._fehler = []
+        self._gesehen = set()
+        try:
+            stand = self._lesen(float(jetzt))
+        except Exception as e:  # darf nie nach außen
+            self._fehl("Lesefehler: %s" % e.__class__.__name__)
+            stand = self._leer(float(jetzt))
+        stand["fehler"] = list(self._fehler)
+        for pfad in [p for p in self._dateien if p not in self._gesehen]:
+            del self._dateien[pfad]
+        for pfad in [p for p in self._meta if p not in self._gesehen]:
+            del self._meta[pfad]
+        return stand
+
+    @staticmethod
+    def _leer(jetzt):
+        return {"version": 1, "zeit": jetzt, "fenster_s": FENSTER_S,
+                "summe": {"tokens": 0, "cache_lesen": 0, "sessions": 0, "sessions_laufen": 0, "sessions_busy": 0,
+                          "agents_laufen": 0, "workflows": 0, "workflows_laufen": 0},
+                "sessions": [], "workflows": [], "fehler": []}
+
+    def _lesen(self, jetzt):
+        # pid-Dateien: sessionId -> info (lebende bevorzugt)
+        pids = {}
+        try:
+            namen = sorted(os.listdir(self.claude + "/sessions"))
+        except OSError:
+            namen = []
+        for n in namen:
+            if not re.fullmatch(r"\d+\.json", n):
+                continue
+            info = self._json(self.claude + "/sessions/" + n)
+            if not isinstance(info, dict) or not info.get("sessionId"):
+                continue
+            info = dict(info)
+            info["_lebt"] = self._lebt(info)
+            alt = pids.get(info["sessionId"])
+            if alt is None or (info["_lebt"] and not alt["_lebt"]) or (
+                    info["_lebt"] == alt["_lebt"] and (info.get("updatedAt") or 0) > (alt.get("updatedAt") or 0)):
+                pids[info["sessionId"]] = info
+
+        sessions = {}   # sessionId -> Eintrag
+        for jsonl in glob.glob(self.claude + "/projects/*/*.jsonl"):
+            sid = os.path.basename(jsonl)[:-6]
+            mt = _mtime(jsonl)
+            if mt is None:
+                continue
+            info = pids.get(sid)
+            lebt = bool(info and info["_lebt"])
+            if not lebt and jetzt - mt >= FENSTER_S:
+                continue
+            proj_dir = os.path.basename(os.path.dirname(jsonl))
+            z = self._inkrementell(jsonl, self._neu_session, self._zeile_session, self._filter_session)
+            sessions[sid] = {"sid": sid, "jsonl": jsonl, "mt": mt, "info": info, "lebt": lebt,
+                             "proj_dir": proj_dir, "z": z or self._neu_session(),
+                             "pdir": os.path.dirname(jsonl) + "/" + sid}
+
+        wf_liste = self._workflows(sessions, jetzt)
+
+        out_sessions = []
+        for sid, s in sessions.items():
+            out_sessions.append(self._session_eintrag(s, jetzt, wf_liste))
+        out_sessions.sort(key=lambda x: (not x["laeuft"], x["status"] != "busy", -x["letzte_aktivitaet"]))
+
+        wf_out = [w["out"] for w in wf_liste]
+        rang = {"laeuft": 0, "wartet": 0}
+        wf_out.sort(key=lambda w: (rang.get(w["status"], 1), -(w["start"] or 0)))
+
+        summe = self._leer(jetzt)["summe"]
+        for s in out_sessions:
+            summe["tokens"] += s["tokens"] + sum(a["tokens"] for a in s["subagents"])
+            summe["cache_lesen"] += s["cache_lesen"]
+            summe["sessions_laufen"] += 1 if s["laeuft"] else 0
+            summe["sessions_busy"] += 1 if s["status"] == "busy" else 0
+            summe["agents_laufen"] += sum(1 for a in s["subagents"] if a["laeuft"])
+        for w in wf_out:
+            summe["tokens"] += w["tokens"]
+            if w["status"] in ("laeuft", "wartet"):
+                summe["workflows_laufen"] += 1
+                summe["agents_laufen"] += w["agents_laufend"]
+        summe["sessions"] = len(out_sessions)
+        summe["workflows"] = len(wf_out)
+        return {"version": 1, "zeit": jetzt, "fenster_s": FENSTER_S, "summe": summe,
+                "sessions": out_sessions, "workflows": wf_out, "fehler": []}
+
+    # -------------------------------------------------- Sessions und Subagents
+
+    def _session_eintrag(self, s, jetzt, wf_liste):
+        info, z = s["info"], s["z"]
+        cwd = (info or {}).get("cwd") or z["cwd"]
+        projekt = os.path.basename(str(cwd).rstrip("/")) if cwd else s["proj_dir"]
+        titel = None
+        if info and info.get("name"):
+            titel = kurz(info["name"], 60)
+        titel = titel or z["ai_titel"] or z["prompt"] or "(ohne Titel)"
+        status = "zu"
+        if s["lebt"]:
+            status = "busy" if info.get("status") == "busy" else "idle"
+        start = None
+        if info and info.get("startedAt"):
+            start = float(info["startedAt"]) / 1000.0
+        elif z["start"]:
+            start = z["start"]
+        return {
+            "id": s["sid"], "pid": int(info["pid"]) if s["lebt"] else None, "projekt": projekt, "cwd": cwd,
+            "titel": titel, "laeuft": s["lebt"], "status": status, "modell": z["modell"], "start": start,
+            "tokens": z["tokens"], "cache_lesen": z["cache_lesen"], "kontext": z["kontext"],
+            "kompaktiert": z["kompaktiert"], "letzte_aktivitaet": s["mt"], "letztes_werkzeug": z["werkzeug"],
+            "subagents": self._subagents(s, jetzt),
+            "workflows": [w["out"]["run_id"] for w in wf_liste if w["out"]["session_id"] == s["sid"]],
+        }
+
+    def _subagents(self, s, jetzt):
+        aus = []
+        for metapfad in glob.glob(s["pdir"] + "/subagents/agent-*.meta.json"):
+            aid = os.path.basename(metapfad)[len("agent-"):-len(".meta.json")]
+            jpfad = s["pdir"] + "/subagents/agent-" + aid + ".jsonl"
+            jmt = _mtime(jpfad)
+            mmt = _mtime(metapfad)
+            if mmt is None:
+                continue
+            letzte = jmt if jmt is not None else mmt
+            meta = self._json(metapfad)
+            if not isinstance(meta, dict):
+                continue
+            laeuft = meta.get("finished") is not True and s["lebt"]
+            if not laeuft and jetzt - max(letzte, mmt) >= FENSTER_S:
+                continue
+            z = self._agent_jsonl(jpfad) if jmt is not None else self._neu_agent()
+            aus.append({
+                "id": aid, "typ": str(meta.get("agentType") or ""), "beschreibung": kurz(meta.get("description"), 60),
+                "modell": z["modell"] or meta.get("model"), "laeuft": laeuft,
+                "aktiv": laeuft and jetzt - letzte < AKTIV_AGENT_S, "tokens": z["tokens"], "start": mmt,
+                "letzte_aktivitaet": letzte, "letztes_werkzeug": z["werkzeug"]})
+        aus.sort(key=lambda a: (not a["laeuft"], -a["letzte_aktivitaet"], a["id"]))
+        return aus
+
+    # -------------------------------------------------- Workflows
+
+    def _workflows(self, sessions, jetzt):
+        lauf = {}   # (pdir, runId) -> {"dir":..., "end":...}
+        for d in glob.glob(self.claude + "/projects/*/*/subagents/workflows/wf_*"):
+            if os.path.isdir(d):
+                pdir = d.rsplit("/subagents/workflows/", 1)[0]
+                lauf.setdefault((pdir, os.path.basename(d)), {})["dir"] = d
+        for f in glob.glob(self.claude + "/projects/*/*/workflows/wf_*.json"):
+            pdir = f.rsplit("/workflows/", 1)[0]
+            lauf.setdefault((pdir, os.path.basename(f)[:-5]), {})["end"] = f
+        aus = []
+        for (pdir, run_id), q in sorted(lauf.items()):
+            try:
+                w = self._ein_workflow(pdir, run_id, q.get("dir"), q.get("end"), sessions, jetzt)
+            except Exception as e:
+                self._fehl("Workflow %s: %s" % (run_id, e.__class__.__name__))
+                w = None
+            if w:
+                aus.append(w)
+        return aus
+
+    def _skript(self, pdir, run_id, end):
+        """(meta|None, Skriptname|None, mtime|None)"""
+        pfade = glob.glob("%s/workflows/scripts/*-%s.js" % (pdir, run_id))
+        if pfade:
+            pfad = pfade[0]
+            name = os.path.basename(pfad)[: -len("-%s.js" % run_id)]
+            mt = _mtime(pfad)
+            self._gesehen.add(pfad)
+            if pfad not in self._skripte:
+                try:
+                    with open(pfad, "r", encoding="utf-8", errors="replace") as f:
+                        self._skripte[pfad] = skript_meta(f.read())
+                except Exception:
+                    self._skripte[pfad] = None
+                    self._fehl("Skript-Meta %s" % run_id)
+            return self._skripte[pfad], name, mt
+        if isinstance(end, dict) and isinstance(end.get("script"), str):
+            schl = "end:" + run_id
+            if schl not in self._skripte:
+                try:
+                    self._skripte[schl] = skript_meta(end["script"])
+                except Exception:
+                    self._skripte[schl] = None
+            return self._skripte[schl], None, None
+        return None, None, None
+
+    def _ein_workflow(self, pdir, run_id, wdir, endpfad, sessions, jetzt):
+        sid = os.path.basename(pdir)
+        proj_dir = os.path.basename(os.path.dirname(pdir))
+        s = sessions.get(sid)
+        z = s["z"] if s else self._neu_session()
+        lebt = bool(s and s["lebt"])
+        launch = z["launches"].get(run_id) or {}
+        end = self._json(endpfad) if endpfad else None
+        end = end if isinstance(end, dict) else None
+        end_mt = _mtime(endpfad) if endpfad else None
+
+        # Dateien im Ordner: letzte Aktivität
+        dateien = {}
+        akt = _mtime(wdir) if wdir else None
+        if wdir:
+            try:
+                for n in os.listdir(wdir):
+                    mt = _mtime(wdir + "/" + n)
+                    if mt is not None:
+                        dateien[n] = mt
+                        akt = max(akt or 0, mt)
+            except OSError:
+                pass
+        letzte = max([m for m in (akt, end_mt) if m is not None] or [0])
+
+        task_id = (end or {}).get("taskId") or launch.get("task_id")
+        ende_status = None   # fertig|fehler|abgebrochen, wenn beendet
+        if end is not None:
+            ende_status = "fertig" if end.get("status") == "completed" else "fehler"
+        else:
+            beendet_notiz = z["notifs"].get(str(task_id)) if task_id else None
+            out_groesse = 0
+            if task_id:
+                try:
+                    out_groesse = os.stat("%s/%s/%s/tasks/%s.output" % (self.tmp, proj_dir, sid, task_id)).st_size
+                except OSError:
+                    out_groesse = 0
+            if beendet_notiz in ("completed",):
+                ende_status = "fertig"
+            elif beendet_notiz in ("failed", "error"):
+                ende_status = "fehler"
+            elif beendet_notiz in ("killed", "stopped", "cancelled", "canceled"):
+                ende_status = "abgebrochen"
+            elif out_groesse > 0:
+                ende_status = "fertig"
+            elif not lebt:
+                ende_status = "abgebrochen"
+
+        laufend = ende_status is None
+        if not laufend and jetzt - letzte >= FENSTER_S:
+            return None
+        if not letzte and not laufend:
+            return None
+
+        meta, skript_name, skript_mt = self._skript(pdir, run_id, end)
+        meta = meta if isinstance(meta, dict) else {}
+        name = (meta.get("name") or (end or {}).get("workflowName") or launch.get("name") or skript_name
+                or run_id)
+        ziel = meta.get("description") or (end or {}).get("summary") or launch.get("summary") or ""
+
+        # Agents
+        agents = []
+        phasen_reihe = []
+        for p in (meta.get("phases") or (end or {}).get("phases") or []):
+            if isinstance(p, dict) and p.get("title"):
+                phasen_reihe.append(str(p["title"]))
+        letzte_phase = None
+        if end is not None:
+            for a in end.get("workflowProgress") or []:
+                if not isinstance(a, dict) or a.get("type") != "workflow_agent":
+                    continue
+                fertig = a.get("state") not in ("running", "queued", "pending", "started")
+                st = (a.get("startedAt") or 0) / 1000.0 or None
+                dauer = (a.get("durationMs") or 0) / 1000.0
+                agents.append({
+                    "id": str(a.get("agentId") or ""), "label": kurz(a.get("label"), 48),
+                    "phase": str(a.get("phaseTitle") or ""), "status": "fertig" if fertig else "laeuft",
+                    "aktiv": False, "modell": a.get("model"), "tokens": int(a.get("tokens") or 0),
+                    "werkzeuge": int(a.get("toolCalls") or 0), "start": st, "dauer": dauer,
+                    "letzte_aktivitaet": (a.get("lastProgressAt") or 0) / 1000.0 or None,
+                    "letztes_werkzeug": kurz(a.get("lastToolName"), 60) if a.get("lastToolName") else None})
+                letzte_phase = str(a.get("phaseTitle") or "")
+        elif wdir:
+            j = self._inkrementell(wdir + "/journal.jsonl", self._neu_journal, self._zeile_journal)
+            j = j or self._neu_journal()
+            letzte_phase = j["letzte_phase"]
+            for a in j["agents"].values():
+                aid = a["id"] or ""
+                jpfad = "%s/agent-%s.jsonl" % (wdir, aid)
+                mpfad = "%s/agent-%s.meta.json" % (wdir, aid)
+                jmt = _mtime(jpfad)
+                meta_a = self._json(mpfad) if _mtime(mpfad) is not None else None
+                meta_a = meta_a if isinstance(meta_a, dict) else {}
+                za = self._agent_jsonl(jpfad) if jmt is not None else self._neu_agent()
+                st = _mtime(mpfad)
+                laeuft_a = not a["fertig"] and laufend
+                ref = jmt if jmt is not None else st
+                ende_a = jmt if (a["fertig"] and jmt is not None) else jetzt
+                agents.append({
+                    "id": aid, "label": a["label"], "phase": a["phase"],
+                    "status": "laeuft" if (not a["fertig"]) else "fertig",
+                    "aktiv": laeuft_a and ref is not None and jetzt - ref < AKTIV_WF_AGENT_S,
+                    "modell": meta_a.get("model") or za["modell"], "tokens": za["tokens"],
+                    "werkzeuge": len(za["tools"]), "start": st,
+                    "dauer": max(0.0, ende_a - st) if st is not None else 0.0,
+                    "letzte_aktivitaet": ref, "letztes_werkzeug": za["werkzeug"]})
+        for a in agents:
+            if a["phase"] and a["phase"] not in phasen_reihe:
+                phasen_reihe.append(a["phase"])
+        phasen = []
+        for titel in phasen_reihe:
+            mit = [a for a in agents if a["phase"] == titel]
+            fertig = sum(1 for a in mit if a["status"] == "fertig")
+            phasen.append({"titel": titel, "gesamt": len(mit), "laufend": len(mit) - fertig, "fertig": fertig})
+        phase_aktuell = None
+        if laufend and letzte_phase in phasen_reihe:
+            phase_aktuell = phasen_reihe.index(letzte_phase)
+
+        # Startzeit, Dauer, Status
+        start = None
+        if end is not None and end.get("startTime"):
+            start = float(end["startTime"]) / 1000.0
+        elif launch.get("ts"):
+            start = launch["ts"]
+        elif skript_mt:
+            start = skript_mt
+        if end is not None and end.get("durationMs") is not None:
+            dauer = float(end["durationMs"]) / 1000.0
+        elif start is not None:
+            dauer = max(0.0, (jetzt if laufend else letzte) - start)
+        else:
+            dauer = 0.0
+        if laufend:
+            frisch = any(jetzt - m < WARTET_S for m in dateien.values())
+            status = "laeuft" if frisch else "wartet"
+        else:
+            status = ende_status
+        if end is not None and end.get("totalTokens") is not None:
+            tokens = int(end["totalTokens"])
+        else:
+            tokens = sum(a["tokens"] for a in agents)
+        if end is not None and end.get("totalToolCalls") is not None:
+            werkzeuge = int(end["totalToolCalls"])
+        else:
+            werkzeuge = sum(a["werkzeuge"] for a in agents)
+        n_fertig = sum(1 for a in agents if a["status"] == "fertig")
+        projekt = None
+        if s:
+            cwd = (s["info"] or {}).get("cwd") or s["z"]["cwd"]
+            projekt = os.path.basename(str(cwd).rstrip("/")) if cwd else None
+        out = {
+            "run_id": run_id, "task_id": task_id, "name": str(name), "ziel": kurz(ziel, 120),
+            "session_id": sid, "projekt": projekt or proj_dir, "status": status, "start": start,
+            "dauer": dauer, "tokens": tokens, "werkzeuge": werkzeuge, "phasen": phasen,
+            "phase_aktuell": phase_aktuell, "agents_gesamt": len(agents), "agents_laufend": len(agents) - n_fertig,
+            "agents_fertig": n_fertig, "agents": agents}
+        return {"out": out}
+
+
+def main(argv):
+    if argv[1:] == ["--json"]:
+        print(json.dumps(Leser().lesen(), ensure_ascii=False, indent=1, sort_keys=True))
+        return 0
+    sys.stderr.write("Aufruf: saos-agenten-daten --json\n")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

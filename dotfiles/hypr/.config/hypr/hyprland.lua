@@ -347,7 +347,7 @@ hl.bind(mod .. " + dead_acute",  hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/b
 hl.bind(mod .. " + SHIFT + dead_grave", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile keys"))  -- Meta+` (Shift+´) dasselbe
 hl.bind(mod .. " + dead_circumflex", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile ports")) -- Meta+^: offene Ports
 hl.bind(mod .. " + S",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sys"))   -- Meta+S: Systemmonitor
-hl.bind(mod .. " + V",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile sandbox"))  -- Meta+V: LLM-Sandbox live (saos-sandbox-tile)
+hl.bind(mod .. " + V",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-tile v"))  -- Meta+V: Tabs SANDBOX/WORKFLOWS/AGENTS (saos-v-tile)
 hl.bind(mod .. " + X",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs sec"))   -- Meta+X: Security-Punkte (update.logs)
 hl.bind(mod .. " + C",           hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-logs tec"))   -- Meta+C: Tech-Updates weekly (update.logs)
 hl.bind(mod .. " + SHIFT + space", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/saos-ring")) -- Ring über alle Kacheln
@@ -551,6 +551,12 @@ hl.window_rule({
     name  = "saos-tile-sandbox",
     match = { class = "^saos-tile$", title = "^SANDBOX$" },
     size  = { 760, 620 },
+})
+-- META-V (Meta+V): Tabs SANDBOX/WORKFLOWS/AGENTS; 2 Zeilen Tab-Leiste mehr als SANDBOX
+hl.window_rule({
+    name  = "saos-tile-meta-v",
+    match = { class = "^saos-tile$", title = "^META-V$" },
+    size  = { 780, 680 },
 })
 
 -- Nachricht von `timer -m` (saos-timer-tile): eigene Klasse, damit saos-tile sie nicht mit schließt

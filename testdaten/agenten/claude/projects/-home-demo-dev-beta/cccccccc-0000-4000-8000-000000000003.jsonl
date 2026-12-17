@@ -1,0 +1,2 @@
+{"type":"ai-title","aiTitle":"Zu alt"}
+{"parentUuid":null,"isSidechain":false,"type":"assistant","timestamp":"2026-12-17T09:00:00.000Z","cwd":"/home/demo/dev/alpha","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","message":{"id":"cmsg_1","role":"assistant","model":"claude-demo-1","usage":{"input_tokens":1,"cache_creation_input_tokens":1,"cache_read_input_tokens":1,"output_tokens":1},"content":[]}}

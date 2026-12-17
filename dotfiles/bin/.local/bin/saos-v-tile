@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+# META-V-Kachel (Meta+V oder `saos-tile v`): drei Tabs in einem Fenster.
+#   1 SANDBOX    die LLM-Sandbox live (saos-sandbox-tile als Klasse SandboxAnsicht, Inhalt und Tasten unverändert)
+#   2 WORKFLOWS  laufende und fertige Claude-Code-Workflows: Ziel, Phasen, Fortschritt, Token, Agents
+#   3 AGENTS     Sessions mit Status, Token, Kontext, Subagents und Workflows darunter
+# Alles nur lesend. Jede Sekunde neu gezeichnet; Tab 2/3 zeigen den Stand des Lesers (alle 2 s, eigener Thread).
+#
+# Woher die Zahlen kommen: saos-agenten-daten (~/.claude/sessions, projects/*.jsonl und subagents, workflows
+#   journal/Skripte/end-JSON, /tmp/claude-<uid>/…/tasks). Token = input + cache_creation + output der Hauptkette;
+#   gelesener Cache (billig) wird getrennt ausgewiesen. Keine Prompts und Ergebnisse in der Anzeige.
+#
+# Tasten (die Kachel fängt sie vor dem Tab ab): Tab/Shift+Tab, ←/→ wechseln den Tab, 1 2 3 direkt.
+#   Tab 1: wie saos-sandbox-tile (p w x x l d, q/Esc zu).
+#   Tab 2/3: ↑↓ j k eine Zeile, Bild↑↓ b Leertaste eine Seite, g Anfang, G Ende, q/Esc zu.
+#   Der zuletzt gewählte Tab wird gemerkt (SAOS_V_TAB_DATEI) und beim nächsten Öffnen gezeigt.
+# Test: `saos-v-tile --einmal [--tab N]` druckt Tab N (Standard: gemerkter Tab) mit COLUMNS/LINES (86×33).
+#   SAOS_V_STAND=/pfad/stand.json   Snapshot aus Datei statt vom Leser (Render-Tests ohne Datenmodul)
+#   SAOS_V_TAB_DATEI=/pfad          statt ~/.cache/saos-v-tile/tab (Inhalt 1|2|3)
+#   SAOS_AGENTEN_CLAUDE/TMP/PROC/JETZT  wirken im Leser (Fixture, siehe testdaten/agenten)
+#   SAOS_SANDBOX_*                  wirken unverändert in Tab 1
+import importlib.machinery
+import importlib.util
+import os
+import re
+import select
+import signal
+import sys
+import termios
+import threading
+import time
+import tty
+
+sys.dont_write_bytecode = True  # SourceFileLoader soll keinen __pycache__ neben die Skripte legen
+HIER = os.path.dirname(os.path.realpath(__file__))
+
+
+def modul_laden(name, datei):
+    pfad = os.path.join(HIER, datei)
+    loader = importlib.machinery.SourceFileLoader(name, pfad)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+S = modul_laden("saos_sandbox_tile", "saos-sandbox-tile")
+DATEN = None
+DATEN_FEHLER = None
+try:
+    DATEN = modul_laden("saos_agenten_daten", "saos-agenten-daten")
+except Exception as e:  # fehlende Datei oder kaputter Import: Tab 2/3 zeigen es, Tab 1 läuft weiter
+    DATEN_FEHLER = "Datenmodul fehlt: " + " ".join(str(e).split())[:80]
+
+# Farben, Verlauf und Hilfen aus der Sandbox-Kachel (nicht kopiert)
+LILA, TEXT, GRAU, TINTE, GRUEN, ORANGE, ROT, FETT, AUS = (
+    S.LILA, S.TEXT, S.GRAU, S.TINTE, S.GRUEN, S.ORANGE, S.ROT, S.FETT, S.AUS)
+verlauf, breite, kuerzen, balken, kopf, abschnitt, ESC_RE = (
+    S.verlauf, S.breite, S.kuerzen, S.balken, S.kopf, S.abschnitt, S.ESC_RE)
+
+STAND_DATEI = os.environ.get("SAOS_V_STAND")
+TAB_DATEI = os.path.expanduser(os.environ.get("SAOS_V_TAB_DATEI", "~/.cache/saos-v-tile/tab"))
+TABS = ["SANDBOX", "WORKFLOWS", "AGENTS"]
+LEISTE = 2           # Zeilen der Tab-Leiste
+ALT_S = 10.0         # älter als das: „lese …“
+HINWEIS = GRAU + "[1-3/tab] tab  [↑↓] blättern  [q] zu" + AUS
+
+
+# ---------- Formatierung ----------
+def tok(n):
+    """731 | 47,4 k | 860 k | 1,23 M | 41,2 M (drei gültige Stellen, Komma als Dezimaltrenner)."""
+    n = int(n or 0)
+    if n < 1000:
+        return str(n)
+    if n < 999_500:
+        t = f"{n / 1000:.1f}" if n < 99_950 else f"{n / 1000:.0f}"
+        return t.replace(".", ",").replace(",0", "") + " k"
+    m = n / 1e6
+    t = f"{m:.2f}" if m < 9.995 else f"{m:.1f}" if m < 99.95 else f"{m:.0f}"
+    return t.replace(".", ",") + " M"
+
+
+def dauer_kurz(s):
+    """12 s | 3 min | 1 h 12 min | 2 T 3 h"""
+    s = int(max(0, s or 0))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min"
+    if s < 86400:
+        h, m = s // 3600, s % 3600 // 60
+        return f"{h} h {m} min" if m else f"{h} h"
+    t, h = s // 86400, s % 86400 // 3600
+    return f"{t} T {h} h" if h else f"{t} T"
+
+
+def alter(t, jetzt):
+    if not t:
+        return ""
+    d = jetzt - t  # kompakt, die Spalte ist 6 breit: 12 s | 3 min | 18 h | 2 T
+    return "jetzt" if d < 5 else f"{int(d // 86400)} T" if d >= 86400 else f"{int(d // 3600)} h" if d >= 3600 else dauer_kurz(d)
+
+
+def kappen(s, w):
+    """Auf Breite w kürzen, Farbcodes bleiben heil (Ende mit … und Reset)."""
+    if breite(s) <= w:
+        return s
+    if w <= 0:
+        return ""
+    out, b = [], 0
+    for teil in re.split(r"(\x1b\[[0-9;?]*[A-Za-z])", s):
+        if ESC_RE.fullmatch(teil):
+            out.append(teil)
+            continue
+        for c in teil:
+            cb = breite(c)
+            if b + cb > w - 1:
+                return "".join(out) + "…" + AUS
+            out.append(c)
+            b += cb
+    return "".join(out)
+
+
+def zelle(text, b, rechts=False, farbe=""):
+    t = kuerzen(" ".join(str(text).split()), b)
+    pad = " " * max(0, b - breite(t))
+    return farbe + (pad + t if rechts else t + pad) + (AUS if farbe else "")
+
+
+def rahmen(kopfz, zeilen, hinweis, w, h, oben):
+    """Kopfzeilen fest, Rumpf scrollbar (▲/▼ am rechten Rand), Hinweiszeile unten."""
+    n = max(1, h - len(kopfz) - 1)
+    oben = max(0, min(oben, len(zeilen) - n))
+    sicht = list(zeilen[oben:oben + n])
+    sicht += [""] * (n - len(sicht))
+    for i, m in ((0, "▲" if oben > 0 else ""), (n - 1, "▼" if oben + n < len(zeilen) else "")):
+        if m:
+            sicht[i] = kappen(sicht[i], w - 2) + " " * max(0, w - 2 - breite(kappen(sicht[i], w - 2))) + " " + GRAU + m + AUS
+    z = list(kopfz) + sicht + [hinweis]
+    return "\x1b[H" + "\x1b[K\n".join(kappen(x, w) for x in z[:h]) + "\x1b[K\x1b[J", oben
+
+
+def jetzt_von(stand, jetzt):
+    return jetzt if jetzt is not None else (stand or {}).get("zeit", time.time())
+
+
+def leer_bild(titel, text, farbe, w, h, hinweis):
+    return rahmen([kopf(titel, "", w)], [farbe + text + AUS], hinweis, w, h, 0)
+
+
+# ---------- Tab 2: WORKFLOWS ----------
+def phasen_zeile(wf, w):
+    chips = []
+    for i, p in enumerate(wf["phasen"]):
+        t = f"{p['titel']} {p['fertig']}/{p['gesamt']}"
+        if p["gesamt"] > 0 and p["fertig"] == p["gesamt"]:
+            chips.append(GRUEN + "✓ " + t + AUS)
+        elif i == wf.get("phase_aktuell"):
+            chips.append(FETT + LILA + "▸ " + t + AUS)
+        else:
+            chips.append(GRAU + "· " + t + AUS)
+    zeile, b = "  ", 2
+    for i, c in enumerate(chips):
+        cb = breite(c) + (2 if i else 0)
+        if b + cb > w - (2 if i < len(chips) - 1 else 0):
+            return zeile + GRAU + "…" + AUS
+        zeile += ("  " if i else "") + c
+        b += cb
+    return zeile
+
+
+def wf_block(wf, w, jetzt):
+    laeuft = wf["status"] == "laeuft"
+    status = (GRUEN + "● läuft" if laeuft else ORANGE + "‖ wartet") + AUS
+    rechts_plain = f"{wf['projekt']} ── ● läuft  {dauer_kurz(wf['dauer'])}"
+    name = kuerzen(wf["name"].upper(), max(8, w - breite(rechts_plain) - 4))
+    rechts = f"{wf['projekt']} ── {status}{GRAU}  {dauer_kurz(wf['dauer'])}"
+    z = [abschnitt(name, w, rechts)]
+    z.append(GRAU + "  " + kuerzen(" ".join(str(wf["ziel"]).split()), w - 2) + AUS)
+    if wf["phasen"]:
+        z.append(phasen_zeile(wf, w))
+    gesamt, fertig = wf["agents_gesamt"], wf["agents_fertig"]
+    zahl = f"{fertig}/{gesamt}"
+    z.append("  " + balken(fertig * 100 / gesamt if gesamt else 0, max(5, w - 5 - len(zahl))) + " " + GRAU + zahl + AUS)
+    z.append(f"  {GRAU}Agents {TEXT}{gesamt}{GRAU} · {TEXT}{wf['agents_laufend']}{GRAU} laufen · {TEXT}{fertig}{GRAU} fertig"
+             f"     Token {TEXT}{tok(wf['tokens'])}{GRAU}     Werkzeuge {TEXT}{wf['werkzeuge']}{AUS}")
+    lauf = [a for a in wf["agents"] if a["status"] == "laeuft"]
+    lauf.sort(key=lambda a: not a["aktiv"])  # stabil: aktive zuerst
+    lw = max(12, min(30, int(w * 0.32)))
+    tw = w - 4 - lw - 1 - 8 - 1 - 7 - 2 - 1 - 6
+    if tw < 6:
+        lw, tw = lw + max(0, tw), 0
+    for a in lauf[:6]:
+        p = (GRUEN + "● " if a["aktiv"] else GRAU + "○ ") + AUS
+        zl = "  " + p + zelle(a["label"], lw) + " " + zelle(a["phase"], 8, farbe=GRAU) + " " + zelle(tok(a["tokens"]), 7, True)
+        if tw:
+            zl += "  " + zelle(a.get("letztes_werkzeug") or "", tw, farbe=GRAU)
+        zl += " " + zelle(alter(a.get("letzte_aktivitaet"), jetzt), 6, True, GRAU)
+        z.append(zl)
+    if len(lauf) > 6:
+        z.append(GRAU + f"  … {len(lauf) - 6} weitere laufen" + AUS)
+    return z
+
+
+def wf_fertig_zeile(wf, w):
+    sym = {"fertig": GRUEN + "✓", "fehler": ROT + "✗"}.get(wf["status"], ORANGE + "○") + AUS
+    mit_proj = w >= 70
+    mit_st = w >= 86
+    nw = w - 4 - (13 if mit_proj else 0) - 11 - 11 - 8 - (12 if mit_st else 0)
+    z = "  " + sym + " " + zelle(wf["name"], max(8, nw))
+    if mit_proj:
+        z += " " + zelle(wf["projekt"], 12, farbe=GRAU)
+    z += " " + zelle(dauer_kurz(wf["dauer"]), 10, True, GRAU)
+    z += " " + zelle(f"{wf['agents_gesamt']} Agents", 10, True, GRAU)
+    z += " " + zelle(tok(wf["tokens"]), 7, True)
+    if mit_st and wf["status"] != "fertig":
+        z += " " + {"fehler": ROT, "abgebrochen": ORANGE}.get(wf["status"], GRAU) + wf["status"] + AUS
+    return z
+
+
+def workflows_bild(stand, w, h, oben, jetzt=None, lese=False, hinweis=HINWEIS, fehler=None):
+    if fehler:
+        return leer_bild("WORKFLOWS", fehler, ROT, w, h, hinweis)
+    if not stand:
+        return leer_bild("WORKFLOWS", "lese …", GRAU, w, h, hinweis)
+    jetzt = jetzt_von(stand, jetzt)
+    wfs = stand.get("workflows", [])
+    lauf = [x for x in wfs if x["status"] in ("laeuft", "wartet")]
+    fertig = [x for x in wfs if x["status"] not in ("laeuft", "wartet")]
+    tokens = sum(x["tokens"] for x in wfs)
+    r = (GRUEN + f"● {len(lauf)} laufen" if lauf else GRAU + "○ keine laufen") + GRAU + f" · {tok(tokens)} Token"
+    if lese:
+        r = GRAU + "lese …  " + r
+    z = []
+    for x in lauf:
+        if z:
+            z.append("")
+        z += wf_block(x, w, jetzt)
+    if not wfs:
+        z.append(GRAU + "keine Workflows in den letzten 24 h" + AUS)
+    else:
+        if not lauf:
+            z.append(GRAU + "keine laufenden Workflows" + AUS)
+        if fertig:
+            z += ["", abschnitt("FERTIG · 24 h", w)] + [wf_fertig_zeile(x, w) for x in fertig]
+    return rahmen([kopf("WORKFLOWS", r + AUS, w), ""], z, hinweis, w, h, oben)
+
+
+# ---------- Tab 3: AGENTS ----------
+def session_zeilen(s, stand, w, jetzt):
+    farbe = GRUEN if s["status"] == "busy" else LILA if s["laeuft"] else GRAU
+    sym = "●" if s["laeuft"] else "○"
+    ctx = w >= 80
+    tw = w - 38 - (12 if ctx else 0)
+    st = {"busy": GRUEN, "idle": LILA}.get(s["status"], GRAU)
+    zl = (farbe + sym + AUS + " " + zelle(s["projekt"], 14) + " " + zelle(s["titel"], tw, farbe=TEXT if s["laeuft"] else GRAU)
+          + " " + zelle(s["status"], 5, farbe=st) + " " + zelle(tok(s["tokens"]), 7, True))
+    if ctx:
+        zl += " " + (GRAU + "ctx " + AUS + zelle(tok(s["kontext"]), 7, True) if s.get("kontext") is not None else " " * 12)
+    zl += " " + zelle(alter(s["letzte_aktivitaet"], jetzt), 6, True, GRAU)
+    z = [zl]
+    if not s["laeuft"]:
+        return z
+    if s.get("letztes_werkzeug"):
+        z.append(GRAU + "    " + kuerzen(s["letztes_werkzeug"], w - 4) + AUS)
+    subs = s.get("subagents", [])
+    toolw = 14 if w >= 80 else 0
+    for a in [x for x in subs if x["laeuft"]]:
+        p = (GRUEN + "● " if a["aktiv"] else GRAU + "○ ") + AUS
+        dw = w - 6 - 13 - 8 - (toolw + 1 if toolw else 0) - 6 - 1
+        zl = ("  " + GRAU + "└ " + AUS + p + zelle(a["typ"], 12, farbe=TEXT) + " " + zelle(a["beschreibung"], max(6, dw))
+              + " " + zelle(tok(a["tokens"]), 7, True))
+        if toolw:
+            zl += " " + zelle(a.get("letztes_werkzeug") or "", toolw, farbe=GRAU)
+        zl += " " + zelle(alter(a.get("letzte_aktivitaet"), jetzt), 6, True, GRAU)
+        z.append(zl)
+    fert = sum(1 for x in subs if not x["laeuft"])
+    if fert:
+        z.append("  " + GRAU + f"└ {fert} fertig" + AUS)
+    byid = {x["run_id"]: x for x in stand.get("workflows", [])}
+    for rid in s.get("workflows", []):
+        wf = byid.get(rid)
+        if not wf or wf["status"] not in ("laeuft", "wartet"):
+            continue
+        las = [a["letzte_aktivitaet"] for a in wf["agents"] if a.get("letzte_aktivitaet")]
+        txt = (f"{wf['name']} · {wf['agents_laufend']} von {wf['agents_gesamt']} laufen"
+               if wf["status"] == "laeuft" else f"{wf['name']} · wartet")
+        nb = w - 6 - 8 - 1 - 6 - 1
+        z.append("  " + GRAU + "└ " + LILA + "⚙ " + AUS + zelle(txt, nb) + " " + zelle(tok(wf["tokens"]), 7, True)
+                 + " " + zelle(alter(max(las), jetzt) if las else "", 6, True, GRAU))
+    return z
+
+
+def agents_bild(stand, w, h, oben, jetzt=None, lese=False, hinweis=HINWEIS, fehler=None):
+    if fehler:
+        return leer_bild("AGENTS", fehler, ROT, w, h, hinweis)
+    if not stand:
+        return leer_bild("AGENTS", "lese …", GRAU, w, h, hinweis)
+    jetzt = jetzt_von(stand, jetzt)
+    sm = stand["summe"]
+    r = (GRAU + (GRUEN if sm["sessions_laufen"] else GRAU) + f"{sm['sessions_laufen']} laufen" + GRAU
+         + f" · {sm['sessions_busy']} busy · {sm['sessions']} Sessions · 24 h {tok(sm['tokens'])} Token")
+    if lese:
+        r = GRAU + "lese …  " + r
+    cache = GRAU + f"Cache gelesen {tok(sm['cache_lesen'])} (billig)" + AUS
+    ss = stand.get("sessions", [])
+    ss = [x for x in ss if x["laeuft"]] + [x for x in ss if not x["laeuft"]]
+    z = []
+    for s in ss:
+        z += session_zeilen(s, stand, w, jetzt)
+    if not ss:
+        z.append(GRAU + "keine Sessions in den letzten 24 h" + AUS)
+    kz = [kopf("AGENTS", r + AUS, w), " " * max(0, w - breite(cache)) + cache, abschnitt("SESSIONS", w)]
+    return rahmen(kz, z, hinweis, w, h, oben)
+
+
+# ---------- Tab-Leiste ----------
+def leiste(aktiv, stand, w):
+    teile = []
+    for i, n in enumerate(TABS, 1):
+        t = f"{i} {n}"
+        teile.append(FETT + verlauf(t) + AUS if i == aktiv else GRAU + t + AUS)
+    links = " " + "   ".join(teile)
+    r = ""
+    if stand:
+        sm = stand["summe"]
+        if sm["workflows_laufen"] or sm["agents_laufen"]:
+            r = GRUEN + f"● {sm['workflows_laufen']} wf · {sm['agents_laufen']} agents" + AUS
+        else:
+            r = GRAU + "○ 0 wf · 0 agents" + AUS
+    zeile1 = kappen(links + " " * max(1, w - breite(links) - breite(r)) + r, w)
+    return zeile1, verlauf("━" * w)
+
+
+def zusammen(aktiv, stand, w, tabbild):
+    """Leiste + Bild des aktiven Tabs (das führende ESC[H des Tab-Bildes wird ersetzt)."""
+    l1, l2 = leiste(aktiv, stand, w)
+    assert tabbild.startswith("\x1b[H")
+    return "\x1b[H" + l1 + "\x1b[K\n" + l2 + "\x1b[K\n" + tabbild[3:]
+
+
+# ---------- Kachel ----------
+def stand_laden():
+    if STAND_DATEI:
+        import json
+        with open(STAND_DATEI, encoding="utf-8") as f:
+            return json.load(f)
+    return LESER.lesen()
+
+
+LESER = None
+if DATEN is not None and not STAND_DATEI:
+    try:
+        LESER = DATEN.Leser()
+    except Exception as e:
+        DATEN, DATEN_FEHLER = None, "Datenmodul fehlt: " + " ".join(str(e).split())[:80]
+if STAND_DATEI:
+    DATEN_FEHLER = None
+
+
+def tab_lesen():
+    try:
+        with open(TAB_DATEI) as f:
+            t = f.read().strip()
+        return int(t) if t in ("1", "2", "3") else 1
+    except (OSError, ValueError):
+        return 1
+
+
+def tab_schreiben(n):
+    try:
+        os.makedirs(os.path.dirname(TAB_DATEI), exist_ok=True)
+        with open(TAB_DATEI, "w") as f:
+            f.write(str(n))
+    except OSError:
+        pass
+
+
+class Kachel:
+    def __init__(self):
+        self.tab = tab_lesen()
+        self.oben = {2: 0, 3: 0}
+        self.seite = 10
+        self.sandbox = S.SandboxAnsicht()
+        self.stand = None
+        self.stand_zeit = 0.0
+        self.daten_hinweis = None
+        self.ende = threading.Event()
+
+    def start(self):
+        self.sandbox.start()
+        if DATEN_FEHLER is None:
+            threading.Thread(target=self._daten, daemon=True).start()
+
+    def _daten(self):
+        while True:
+            try:
+                st = stand_laden()
+                self.stand, self.stand_zeit, self.daten_hinweis = st, time.time(), None
+            except Exception as e:  # nie den Thread verlieren
+                self.daten_hinweis = "Leser: " + " ".join(str(e).split())[:60]
+            if self.ende.wait(2.0):
+                return
+
+    def tick(self):
+        self.sandbox.tick()
+
+    def bild(self, w, h):
+        bh = max(1, h - LEISTE)
+        stand = self.stand
+        jetzt = None
+        if stand:
+            jetzt = stand.get("zeit", time.time()) + (time.time() - self.stand_zeit)
+        if self.tab == 1:
+            b = self.sandbox.bild(w, bh)  # Hinweiszeile der Sandbox ist 62 breit: bei schmalen Fenstern kappen
+            b = "\x1b[H" + "\x1b[K\n".join(kappen(x, w) for x in b[3:-6].split("\x1b[K\n")) + "\x1b[K\x1b[J"
+        else:
+            lese = bool(stand) and time.time() - self.stand_zeit > ALT_S
+            hint = GRAU + kuerzen(self.daten_hinweis, w) + AUS if self.daten_hinweis else HINWEIS
+            fn = workflows_bild if self.tab == 2 else agents_bild
+            b, self.oben[self.tab] = fn(stand, w, bh, self.oben[self.tab], jetzt, lese, hint, DATEN_FEHLER)
+            self.seite = max(1, bh - 4)
+        return zusammen(self.tab, stand, w, b)
+
+    def wechseln(self, n):
+        if n != self.tab:
+            self.tab = n
+            tab_schreiben(n)
+
+    def taste(self, daten):
+        """Bytes einer Eingabe; "zu" schließt die Kachel."""
+        if daten == b"\t" or daten in (b"\x1b[C", b"\x1bOC"):
+            self.wechseln(self.tab % 3 + 1)
+            return None
+        if daten in (b"\x1b[Z", b"\x1b[D", b"\x1bOD"):
+            self.wechseln((self.tab - 2) % 3 + 1)
+            return None
+        if daten in (b"1", b"2", b"3"):
+            self.wechseln(int(daten))
+            return None
+        if self.tab == 1:
+            return self.sandbox.taste(daten)
+        if daten in (b"q", b"Q", b"\x1b"):
+            return "zu"
+        o = self.oben[self.tab]
+        if daten in (b"\x1b[A", b"\x1bOA", b"k"):
+            o -= 1
+        elif daten in (b"\x1b[B", b"\x1bOB", b"j"):
+            o += 1
+        elif daten in (b"\x1b[5~", b"b"):
+            o -= self.seite
+        elif daten in (b"\x1b[6~", b" "):
+            o += self.seite
+        elif daten in (b"g", b"\x1b[H", b"\x1bOH", b"\x1b[1~"):
+            o = 0
+        elif daten in (b"G", b"\x1b[F", b"\x1bOF", b"\x1b[4~"):
+            o = 10 ** 9
+        self.oben[self.tab] = max(0, o)
+        return None
+
+
+def einmal(tab):
+    import subprocess
+    w = int(os.environ.get("COLUMNS", "86"))
+    h = int(os.environ.get("LINES", "33"))
+    k = Kachel()
+    k.tab = tab or tab_lesen()
+    if k.tab == 1:
+        zs = k.sandbox.zs  # wie saos-sandbox-tile --einmal
+        zs.c.stand = zs.c.ps()
+        try:
+            zs.c.wache = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", S.WAECHTER],
+                                        capture_output=True).returncode == 0
+        except OSError:
+            pass
+        if zs.c.stand.get("da") and not S.cgroup_da(zs.c.stand):
+            zs.c.stats = zs.c.stats_holen()
+        k.tick()
+        time.sleep(1)
+        k.tick()
+    elif DATEN_FEHLER is None:
+        try:
+            k.stand, k.stand_zeit = stand_laden(), time.time()
+        except Exception as e:
+            k.daten_hinweis = "Leser: " + " ".join(str(e).split())[:60]
+    s = k.bild(w, h)
+    print(s.replace("\x1b[H", "").replace("\x1b[K", "").replace("\x1b[J", ""))
+
+
+def main():
+    fd = sys.stdin.fileno()
+    alt_tty = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    neu = termios.tcgetattr(fd)
+    neu[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSADRAIN, neu)
+    out = sys.stdout
+    out.write("\x1b[?25l\x1b[H\x1b[J"); out.flush()
+    k = Kachel()
+    k.start()
+
+    def zeichnen(*_):
+        try:
+            w, h = os.get_terminal_size()
+        except OSError:
+            w, h = 86, 33
+        out.write(k.bild(w, h))
+        out.flush()
+
+    signal.signal(signal.SIGWINCH, zeichnen)
+    try:
+        naechster = 0.0
+        while True:
+            jetzt = time.monotonic()
+            if jetzt >= naechster:
+                k.tick()
+                naechster = jetzt + 1.0
+                zeichnen()
+            r, _, _ = select.select([fd], [], [], max(0.0, naechster - time.monotonic()))
+            if not r:
+                continue
+            daten = os.read(fd, 64)
+            if daten == b"\x1b":
+                r, _, _ = select.select([fd], [], [], 0.05)
+                if r:
+                    daten += os.read(fd, 64)
+            if k.taste(daten) == "zu":
+                return
+            zeichnen()
+    finally:
+        k.ende.set()
+        termios.tcsetattr(fd, termios.TCSADRAIN, alt_tty)
+        out.write("\x1b[?25h"); out.flush()
+
+
+if __name__ == "__main__":
+    if "--einmal" in sys.argv:
+        t = 0
+        if "--tab" in sys.argv:
+            try:
+                t = int(sys.argv[sys.argv.index("--tab") + 1])
+            except (IndexError, ValueError):
+                t = 0
+            t = t if t in (1, 2, 3) else 0
+        einmal(t)
+    else:
+        try:
+            main()
+        except KeyboardInterrupt:
+            pass
