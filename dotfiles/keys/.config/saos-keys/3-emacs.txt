@@ -41,6 +41,13 @@ Strg+' | KI-Autocomplete an/aus (Tab übernimmt)
 Strg+6 / Strg+^ | Dev-Server starten / stoppen
 Strg+7 | localhost:3000 im Browser
 Strg+8 | Befehl im Projekt (build, test)
+# Fenster teilen & steuern
+Alt+E / Alt+Y | teilen: nebeneinander / untereinander
+Alt+W A S D | ins Fenster oben / links / unten / rechts
+Alt+Shift+W A S D | Fenster in die Richtung tauschen
+Strg+Alt+W A S D | Größe ändern (schiebt die Trennlinie)
+Alt+G | alle Fenster gleich groß
+Alt+Q | Fenster zu (Datei bleibt offen)
 # Fenster & Ansicht
 Strg+Ö / Strg+Ä | anderes Fenster / nur dieses behalten
 Strg++ / Strg+- / Strg+0 | Schrift größer / kleiner / normal

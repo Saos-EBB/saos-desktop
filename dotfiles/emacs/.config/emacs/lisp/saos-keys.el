@@ -97,6 +97,23 @@
 
 (defun saos-schrift-normal () (interactive) (text-scale-set 0))
 
+;; Fenster: teilen springt gleich ins neue Fenster; Größe schiebt die Trennlinie in Pfeilrichtung.
+(defun saos-fenster-rechts () "Rechts daneben teilen." (interactive)
+  (select-window (split-window-right)))
+(defun saos-fenster-unten () "Darunter teilen." (interactive)
+  (select-window (split-window-below)))
+
+(defun saos-fenster--linie (seite waagrecht schritt)
+  "Trennlinie um SCHRITT verschieben; SEITE (right/below) sagt, ob dort ein Nachbar ist."
+  (let ((gegen (if (eq seite 'right) 'left 'above)))
+    (cond ((window-in-direction seite) (enlarge-window schritt waagrecht))
+          ((window-in-direction gegen) (enlarge-window (- schritt) waagrecht))
+          (t (message "Kein Nachbarfenster in dieser Richtung")))))
+(defun saos-linie-links  () (interactive) (saos-fenster--linie 'right t -4))
+(defun saos-linie-rechts () (interactive) (saos-fenster--linie 'right t 4))
+(defun saos-linie-hoch   () (interactive) (saos-fenster--linie 'below nil -2))
+(defun saos-linie-runter () (interactive) (saos-fenster--linie 'below nil 2))
+
 ;;; 3) Meine Tasten – eigene Ebene, die vor allen Modus-Tasten gewinnt
 ;; (sonst würde z. B. ein Programmier-Modus Strg+C für sich beanspruchen)
 (defvar saos-keys-map
@@ -141,6 +158,23 @@
     "C-0"   #'saos-schrift-normal
     "C-ö"   #'other-window              ; ins andere Fenster
     "C-ä"   #'delete-other-windows      ; nur dieses Fenster behalten
+    ;; Fenster: Alt+WASD = springen, +Shift = tauschen, +Strg = Größe
+    "M-e" #'saos-fenster-rechts         ; nebeneinander teilen
+    "M-y" #'saos-fenster-unten          ; untereinander teilen
+    "M-q" #'delete-window               ; Fenster zu (Datei bleibt offen)
+    "M-g" #'balance-windows             ; alle gleich groß
+    "M-w" #'windmove-up
+    "M-a" #'windmove-left
+    "M-s" #'windmove-down
+    "M-d" #'windmove-right
+    "M-W" #'windmove-swap-states-up
+    "M-A" #'windmove-swap-states-left
+    "M-S" #'windmove-swap-states-down
+    "M-D" #'windmove-swap-states-right
+    "C-M-w" #'saos-linie-hoch
+    "C-M-a" #'saos-linie-links
+    "C-M-s" #'saos-linie-runter
+    "C-M-d" #'saos-linie-rechts
     ;; "Actionbar" 1-5
     "C-1" #'project-find-file           ; Datei im Projekt
     "C-2" #'switch-to-buffer            ; offene Dateien
