@@ -24,7 +24,7 @@ emacs --batch -Q --eval '
 MISE="$HOME/.local/bin/mise"
 "$MISE" exec -- node -v >/dev/null 2>&1 || "$MISE" use -g node@lts
 for p in typescript typescript-language-server vscode-langservers-extracted \
-         basedpyright prettier sql-formatter; do
+         basedpyright prettier sql-formatter bash-language-server; do
   "$MISE" exec -- npm ls -g --depth=0 "$p" >/dev/null 2>&1 || "$MISE" exec -- npm i -g "$p"
 done
 ok "Node $("$MISE" exec -- node -v), Sprachserver da"
@@ -46,7 +46,15 @@ if [ ! -x "$HOME/.local/bin/sqls" ]; then
   install -m 755 "$(find "$tmp" -type f -name sqls | head -1)" "$HOME/.local/bin/sqls"
   rm -r "$tmp"
 fi
-ok "Emacs-Sprachserver: jdtls, sqls, basedpyright; Formatter: prettier, sql-formatter, google-java-format"
+# Shell: shellcheck + shfmt; C#: .NET 10 + csharp-ls + csharpier
+for t in shellcheck@latest shfmt@latest dotnet@10; do
+  "$MISE" which "${t%@*}" >/dev/null 2>&1 || "$MISE" use -g "$t"
+done
+# csharp-ls fest auf 0.28.0: ab 0.30 braucht es .NET 11
+for t in csharp-ls@0.28.0 csharpier; do
+  [ -x "$HOME/.dotnet/tools/${t%@*}" ] || "$MISE" exec -- dotnet tool install -g "$t"
+done
+ok "Emacs-Sprachserver: jdtls, sqls, basedpyright, bash-language-server, csharp-ls; Formatter: prettier, sql-formatter, google-java-format, shfmt, csharpier"
 
 # agent-tile (Super+A) und local-tile (Meta+Q): Electron-Apps einmalig bauen.
 # npm führt Installations-Skripte nicht mehr ungefragt aus → Electron-Download von Hand,

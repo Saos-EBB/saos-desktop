@@ -11,6 +11,8 @@
     ((c-ts-mode c++-ts-mode c-mode c++-mode) "clang-format" "--assume-filename=" DATEI)
     ((java-ts-mode java-mode) "google-java-format" "-")
     ((python-ts-mode python-mode) "ruff" "format" "--stdin-filename" DATEI "-")
+    ((csharp-ts-mode csharp-mode) "csharpier" "format" "--stdin-path" DATEI)
+    ((bash-ts-mode sh-mode) "shfmt" "-i" "2" "-ci" "-filename" DATEI "-")
     ((sql-mode) "sql-formatter" "--language" "postgresql"))
   "Je Eintrag: (MODI PROGRAMM ARG...). DATEI wird durch den Dateinamen ersetzt.
 Ein String direkt vor DATEI, der auf = endet, wird mit dem Dateinamen verbunden.")
