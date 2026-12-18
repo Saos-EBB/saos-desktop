@@ -59,7 +59,9 @@
     screen: "viz",        // Userscript: Screen im Tabs-Feld zeigt viz | video
     nachKopf: 0,          // so viele Einträge wurden seit dem letzten Titelwechsel „als nächstes“ eingereiht
   };
-  const angemeldet = () => /(?:^|;\s*)SAPISID=/.test(document.cookie);
+  // Phone-APK: YT-Listen kommen aus einem lokalen Abgleich (window.saosYtQuelle) statt live über den Login
+  const Q = window.saosYtQuelle || null;
+  const angemeldet = () => !!Q || /(?:^|;\s*)SAPISID=/.test(document.cookie);
 
   function speichern() {
     try { localStorage.setItem("saos-yt", JSON.stringify({ queue: S.queue, ix: S.ix, loop: S.loop, screen: S.screen, ordnerZu: [...S.ordnerZu] })); } catch {}
@@ -94,6 +96,10 @@
   try { S.stamps = JSON.parse(localStorage.getItem("saos-yt-stamps") || "[]"); } catch {}
 
   // von/bis/ot sind nur bei Einträgen aus Tile-Listen gesetzt: Bereich und eigener Titel bleiben erhalten
+  // Gleicher Track für favs: gleiche ID und beide ganz (Längenangaben schwanken um 1–2 s) oder Bereiche auf 2 s gleich
+  const ganz = v => (v.von || 0) < 2 && (!v.len || (v.bis || v.len) >= v.len - 2);
+  const gleicherTrack = (x, v) => x.id === v.id && ((ganz(x) && ganz(v)) ||
+    (Math.abs((x.von || 0) - (v.von || 0)) < 2 && Math.abs((x.bis || x.len || 0) - (v.bis || v.len || 0)) < 2));
   const eintrag = v => ({ eid: neueId(), id: v.id, t: v.t, ...(v.ot ? { ot: v.ot } : {}), k: v.k || "", len: v.len || 0, von: v.von || 0, bis: v.bis || v.len || 0 });
 
   // ---------- YouTube lesen ----------
@@ -151,6 +157,11 @@
   async function listenLaden() {
     if (!angemeldet()) { S.listen = []; S.listenStatus = "nicht angemeldet"; render(); return; }
     S.listenStatus = "lade …"; render();
+    if (Q) {
+      try { S.listen = await Q.listen(); S.listenStatus = Q.status(); }
+      catch (e) { S.listen = []; S.listenStatus = `fehler: ${e.message}`; }
+      render(); return;
+    }
     try {
       const d = await initialData("/feed/playlists?hl=de");
       const l = [], ids = new Set();
@@ -173,11 +184,13 @@
     render();
   }
 
+  const listenTitel = async id => Q ? Q.items(id) : videosAus(await initialData(`/playlist?list=${id}&hl=de`));
+
   async function listeOeffnen(id, neu = false) {
     if (S.offen.has(id) && !neu) { S.offen.delete(id); render(); return; }
     S.offen.set(id, { status: "lade …", items: [] }); render();
     try {
-      const items = videosAus(await initialData(`/playlist?list=${id}&hl=de`));
+      const items = await listenTitel(id);
       S.offen.set(id, { status: items.length ? "" : "keine titel gefunden (seitenaufbau geändert?)", items });
     }
     catch (e) { S.offen.set(id, { status: `fehler: ${e.message}`, items: [] }); }
@@ -194,7 +207,7 @@
       items = S.offen.get(id)?.items;
       if (!items?.length) {
         melden("liste wird geladen …");
-        try { items = videosAus(await initialData(`/playlist?list=${id}&hl=de`)); }
+        try { items = await listenTitel(id); }
         catch (e) { melden(`fehler: ${e.message}`); return; }
       }
       leer = "keine titel gefunden";
@@ -212,7 +225,8 @@
     const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(`${ts} ${sid} ${location.origin}`));
     return `SAPISIDHASH ${ts}_${[...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("")}`;
   }
-  async function innertube(pfad, body) {
+  async function innertube(pfad, body, v) {
+    if (Q) return Q.schreiben(pfad, body, v);
     const r = await fetch(`/youtubei/v1/${pfad}?prettyPrint=false`, {
       method: "POST", credentials: "include",
       headers: { "Content-Type": "application/json", Authorization: await auth(), "X-Origin": location.origin,
@@ -226,14 +240,14 @@
   }
   async function zurListe(listeId, v) {
     try {
-      await innertube("browse/edit_playlist", { playlistId: listeId, actions: [{ action: "ACTION_ADD_VIDEO", addedVideoId: v.id }] });
+      await innertube("browse/edit_playlist", { playlistId: listeId, actions: [{ action: "ACTION_ADD_VIDEO", addedVideoId: v.id }] }, v);
       melden(`„${v.t}“ → ${S.listen.find(l => l.id === listeId)?.t || listeId}`);
       if (S.offen.has(listeId)) listeOeffnen(listeId, true);
     } catch (e) { melden(`nicht hinzugefügt: ${e.message}`); }
   }
   async function neueListe(titel, v) {
     try {
-      const j = await innertube("playlist/create", { title: titel, privacyStatus: "PRIVATE", videoIds: [v.id] });
+      const j = await innertube("playlist/create", { title: titel, privacyStatus: "PRIVATE", videoIds: [v.id] }, v);
       melden(`liste „${titel}“ angelegt (privat)`);
       if (j.playlistId) listenLaden();
     } catch (e) { melden(`liste nicht angelegt: ${e.message}`); }
@@ -241,7 +255,7 @@
   async function ausListe(listeId, v) {
     try {
       const aktion = v.set ? { action: "ACTION_REMOVE_VIDEO", setVideoId: v.set } : { action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", removedVideoId: v.id };
-      await innertube("browse/edit_playlist", { playlistId: listeId, actions: [aktion] });
+      await innertube("browse/edit_playlist", { playlistId: listeId, actions: [aktion] }, v);
       melden(`„${v.t}“ aus der liste entfernt`); listeOeffnen(listeId, true);
     } catch (e) { melden(`nicht entfernt: ${e.message}`); }
   }
@@ -261,6 +275,14 @@
     if (ev.data.mark) { stampUmschalten(); return; }
     if (typeof ev.data.kopfhoerer === "boolean") { kopfhoererWechsel(ev.data.kopfhoerer); return; }
     if (ev.data.geladen) { geladen(ev.data.geladen, ev.data.titel); lokalLaden(); return; }
+    if (ev.data.gecacht || ev.data.cachefehler) {
+      const id = ev.data.gecacht || ev.data.cachefehler;
+      cacheOffen.delete(id);
+      const warte = () => [S.aktiv, S.vor].filter(x => x instanceof WarteSlot && x.e.id === id);
+      if (ev.data.cachefehler) warte().forEach(x => x.ersetzen(`fehlgeschlagen (${ev.data.fehler || "?"})`));
+      else lokalLaden().then(() => warte().forEach(x => x.ersetzen("fertig")));
+      return;
+    }
     if (ev.data.ladefehler) { ladeOffen.delete(ev.data.ladefehler); melden(`laden fehlgeschlagen: ${ev.data.fehler || "?"}`); return; }
     clearTimeout(bassUhr);
     if (typeof ev.data.bass === "boolean") { S.bass = ev.data.bass; renderPlayer(); }
@@ -312,7 +334,8 @@
   // (false). Der Host prüft zusätzlich selbst, falls die Liste hier veraltet ist.
   const ladeOffen = new Set();
   function laden(e) {
-    if (USERSCRIPT || lokalDatei(e)) return false;
+    const schon = lokalDatei(e);
+    if (USERSCRIPT || (schon && !schon.cache)) return false;  // nur im Zwischenspeicher: trotzdem in die Bibliothek
     const len = e.len || 0, von = Math.max(0, e.von || 0), bis = e.bis || len;
     const ganz = von < 0.5 && (!len || bis >= len - 0.5);
     const text = ganz || !(bis > von) ? e.id : `${e.id}:${zehntel(von)}-${zehntel(bis)}`;
@@ -339,7 +362,7 @@
   let ctx = null, master = null, analyser = null;
   function audio() {
     if (ctx) return;
-    ctx = new AudioContext();
+    ctx = new AudioContext(Q ? { latencyHint: "playback" } : undefined);   // Handy: größerer Puffer, weniger Aussetzer
     master = ctx.createGain(); analyser = ctx.createAnalyser();
     analyser.fftSize = 64; analyser.smoothingTimeConstant = 0.7;
     master.connect(analyser); analyser.connect(ctx.destination);
@@ -445,6 +468,11 @@
         if (!m.has(x[1])) m.set(x[1], []);
         m.get(x[1]).push({ datei: d, a: x[2] ? +x[2] * 60 + +x[3] : 0, b: x[4] ? +x[4] * 60 + +x[5] : null });
       }
+      for (const d of j.cache || []) {                      // Handy: Zwischenspeicher (erst laden, dann spielen)
+        const x = /\[([A-Za-z0-9_-]{11})\]\.[^.]+$/.exec(d); if (!x) continue;
+        if (!m.has(x[1])) m.set(x[1], []);
+        m.get(x[1]).push({ datei: d, a: 0, b: null, cache: true });
+      }
       lokal = m;
       musikListe(j);
     } catch {}
@@ -473,7 +501,7 @@
     if (!l) { l = { id: "fav", t: "favs", items: [] }; S.tlisten.unshift(l); }
     let neu = 0;
     for (const e of items) {
-      if (l.items.some(x => x.id === e.id && Math.abs((x.von || 0) - e.von) < 1 && Math.abs((x.bis || 0) - e.bis) < 1)) continue;
+      if (l.items.some(x => gleicherTrack(x, e))) continue;
       l.items.push({ ...e, eid: `f-${e.eid.slice(2)}` }); neu++;
     }
     try { localStorage.setItem("saos-yt-favimport", "1"); } catch {}
@@ -483,7 +511,7 @@
   lokalLaden(); setInterval(lokalLaden, 60000);
   function lokalDatei(e) {
     const l = lokal.get(e.id); if (!l) return null;
-    return l.find(f => f.b === null) || l.find(f => f.a <= e.von + 1 && f.b >= (e.bis || e.len) - 1) || null;
+    return l.find(f => f.b === null && !f.cache) || l.find(f => f.b === null) || l.find(f => f.a <= e.von + 1 && f.b >= (e.bis || e.len) - 1) || null;
   }
   // Sieht für den Rest aus wie das <video> im iframe; Zeiten relativ zum ganzen Track (Ausschnitt-Datei beginnt bei off)
   class LokalVideo {
@@ -518,14 +546,44 @@
         if (S.aktiv === this) spielenAb(S.ix);
         else if (S.vor === this) { S.vor = null; this.weg(); vorladen(); }
       });
-      this.el.src = LOKAL + "lokal/" + encodeURIComponent(f.datei);
+      this.el.src = LOKAL + (f.cache ? "cache/" : "lokal/") + encodeURIComponent(f.datei);
     }
     spielen() { this.willSpielen = true; this.angehalten = false; this.gain.gain.value = 1; if (ctx.state !== "running") ctx.resume(); if (this.bereit) this.el.play().catch(() => {}); }
     pause() { this.angehalten = true; this.el.pause(); }
     weiter() { this.angehalten = false; this.el.play().catch(() => {}); }
     weg() { this.fremd = true; this.el.pause(); this.el.removeAttribute("src"); this.el.load(); try { this.quelle.disconnect(); this.gain.disconnect(); } catch {} }
   }
-  const neuerSlot = e => { const f = lokalDatei(e); return f ? new LokalSlot(e, f) : new Slot(e); };
+  // Handy (Q): erst laden, dann spielen. Ohne Datei wartet ein WarteSlot, bis der Titel im Zwischenspeicher liegt
+  // ({gecacht}), und wird dann zum LokalSlot. Scheitert das Laden oder dauert es länger als WARTEN: YouTube-Stream.
+  const WARTEN = 15000, cacheOffen = new Set();
+  function vorhalten(e) {
+    if (!Q || !e || lokalDatei(e) || cacheOffen.has(e.id)) return;
+    cacheOffen.add(e.id);
+    window.postMessage({ saosBass: "befehl", cmd: "cache", text: e.id }, location.origin);
+  }
+  class WarteSlot {
+    constructor(e) {
+      this.e = e; this.bereit = false; this.video = null; this.lokal = null; this.warte = true;
+      this.werbung = false; this.kurzNachWerbung = false; this.fremd = false; this.willSpielen = false;
+      vorhalten(e);
+      this.uhr = setTimeout(() => this.ersetzen("zu langsam"), WARTEN);
+    }
+    ersetzen(grund) {
+      if (this.fremd) return;
+      this.fremd = true; clearTimeout(this.uhr);
+      const f = lokalDatei(this.e), neu = f ? new LokalSlot(this.e, f) : new Slot(this.e);
+      if (!f) melden(`laden ${grund} · spiele über youtube`);
+      if (S.aktiv === this) { S.aktiv = neu; if (this.willSpielen) neu.spielen(); }
+      else if (S.vor === this) S.vor = neu;
+      else neu.weg();
+      render();
+    }
+    spielen() { this.willSpielen = true; }
+    pause() { this.willSpielen = false; }
+    weiter() { this.willSpielen = true; }
+    weg() { this.fremd = true; clearTimeout(this.uhr); }
+  }
+  const neuerSlot = e => { const f = lokalDatei(e); return f ? new LokalSlot(e, f) : Q ? new WarteSlot(e) : new Slot(e); };
 
   function restzeit() {
     const a = S.aktiv;
@@ -558,6 +616,7 @@
     if (alt && alt !== S.aktiv) alt.weg();
     neuerDurchlauf(S.aktiv);
     S.aktiv.spielen(); S.spielt = true;
+    if (Q) { const n = naechsterIndex(); if (n !== null) { vorhalten(S.queue[n]); vorhalten(S.queue[(n + 1) % S.queue.length]); } }
     vorladen(); speichern(); render();
   }
   function weiterSchalten() {
@@ -729,7 +788,7 @@
     if (USERSCRIPT) { melden("laden geht nur mit der erweiterung"); return; }
     let l = S.tlisten.find(x => x.id === "fav");
     if (!l) { l = { id: "fav", t: "favs", items: [] }; S.tlisten.unshift(l); }
-    const gleich = (x, e) => x.eid === e.eid || (x.id === e.id && Math.abs(x.von - e.von) < 1 && Math.abs(x.bis - e.bis) < 1);
+    const gleich = (x, e) => x.eid === e.eid || gleicherTrack(x, e);
     let neu = 0, starten = 0, lokalSchon = 0;
     for (const e of S.queue) {
       if (!l.items.some(x => gleich(x, e))) { l.items.push({ ...e }); neu++; }
@@ -1413,9 +1472,78 @@
   });
   document.addEventListener("dragend", () => { gezogen = -1; document.querySelectorAll(".drag,.ziel").forEach(x => x.classList.remove("drag", "ziel")); });
 
+  // ---------- Phone-APK: Schnittstelle für die eigene Oberfläche (phone.js) ----------
+  // Nur mit Q (Handy). Die Desktop-Oberfläche oben läuft dort unsichtbar weiter, phone.js zeichnet selbst.
+  if (Q) {
+    const gleichE = gleicherTrack;
+    const favListe = () => { let l = tListe("fav"); if (!l) { l = { id: "fav", t: "favs", items: [] }; S.tlisten.unshift(l); } return l; };
+    const neu = () => { vorladen(); speichern(); render(); };
+    window.saosYtApi = {
+      zustand() {
+        const a = S.aktiv, e = S.queue[S.ix];
+        const t = a?.video && a.bereit && !a.werbung && !a.kurzNachWerbung ? a.video.currentTime : letzteZeit?.eid === e?.eid ? letzteZeit.t : e?.von || 0;
+        return { queue: S.queue, ix: S.ix, spielt: S.spielt, loop: S.loop, bass: S.bass, tlisten: S.tlisten, stamps: S.stamps,
+                 listen: S.listen, listenStatus: S.listenStatus, offen: S.offen, erg: S.erg, suche: S.suche, sucheStatus: S.sucheStatus,
+                 status: S.status, stampAuf: S.stampAuf, t, laedt: !!a && !a.bereit, werbung: !!a?.werbung, lokal: !!a?.lokal };
+      },
+      analyser: () => analyser,
+      istLokal: v => { const f = lokalDatei({ von: 0, bis: 0, len: 0, ...v }); return !!f && !f.cache; },
+      istFav: v => !!tListe("fav")?.items.some(x => gleichE(x, v)),
+      suchen, listeLaden: id => listeOeffnen(id, true), listenLaden,
+      stampItems: () => S.stamps.flatMap(tr => tr.items.map(st => ({ ...stampVideo(tr, st), sid: st.sid, strack: tr.id }))),
+      // jetzt spielen: direkt hinter den laufenden Eintrag und hinspringen
+      spielen(v) {
+        if (!S.queue.length) { einreihen([eintrag(v)]); return; }
+        S.queue.splice(S.ix + 1, 0, eintrag(v)); S.nachKopf = 0; spielenAb(S.ix + 1);
+      },
+      // an Position pos der Queue einfügen (Dock: an die Stelle, wo losgelassen wurde)
+      einfuegen(vs, pos) {
+        const leer = !S.queue.length, es = vs.map(eintrag);
+        pos = Math.max(0, Math.min(S.queue.length, pos));
+        S.queue.splice(pos, 0, ...es);
+        if (!leer && pos <= S.ix) S.ix += es.length;
+        S.nachKopf = 0;
+        if (leer) spielenAb(0); else neu();
+        melden(es.length > 1 ? `${es.length} titel eingereiht` : `eingereiht: ${es[0].t}`);
+      },
+      alsNaechstes: v => alsNaechstes(v), anhaengen: v => anhaengen(v),
+      alleEinreihen(vs, jetzt) {
+        if (!vs.length) return;
+        if (jetzt) { const p = S.queue.length ? S.ix + 1 : 0; this.einfuegen(vs, p); if (S.queue.length > vs.length) spielenAb(p); }
+        else this.einfuegen(vs, S.queue.length);
+      },
+      entfernen: i => entfernen(i), verschiebe: (a, b) => verschiebe(a, b), spielenAb: i => spielenAb(i),
+      playPause: () => playPause(), weiter: () => naechsterTitel(), zurueck: () => vorherigerTitel(),
+      spulen(t) {
+        const a = S.aktiv; if (!a?.video || !a.bereit || a.werbung) return;
+        a.video.currentTime = Math.max(a.e.von, Math.min(a.e.bis - 0.5, t)); letzteZeit = { eid: a.e.eid, t: a.video.currentTime };
+      },
+      loop: () => loopUmschalten(), bass: () => bassUmschalten(), stamp: () => stampUmschalten(),
+      fav(v) {
+        const l = favListe(), j = l.items.findIndex(x => gleichE(x, v));
+        if (j >= 0) { l.items.splice(j, 1); tSpeichern(); render(); melden(`aus favs: ${v.t}`); return false; }
+        const e = eintrag(v); l.items.push(e); tSpeichern(); render();
+        melden(`♥ ${v.t}${laden(e) ? " · wird geladen" : ""}`); return true;
+      },
+      laden: v => { const ok = laden(eintrag(v)); melden(ok ? `wird geladen: ${v.t}` : "liegt schon lokal"); },
+      bereich(eid, von, bis) {
+        const e = S.queue.find(x => x.eid === eid); if (!e || !(bis > von)) return;
+        e.von = Math.max(0, von); e.bis = Math.min(e.len || bis, bis);
+        if (S.aktiv?.e.eid === eid && S.aktiv.video) { const t = S.aktiv.video.currentTime; if (t < e.von || t >= e.bis) S.aktiv.video.currentTime = e.von; }
+        if (S.vor?.e.eid === eid) { S.vor.weg(); S.vor = null; }
+        neu();
+      },
+      queueAlsListe: () => queueAlsListe(), queueLaden: () => queueLaden(),
+      zurListe: (id, v) => zurListe(id, v), neueListe: (t, v) => neueListe(t, v), ausListe: (id, v) => ausListe(id, v),
+      ausTListe: (id, j) => ausTListe(id, j), tListeLoeschen: id => tListeLoeschen(id),
+      stampLoeschen: (id, sid) => stampLoeschen(id, sid),
+    };
+  }
+
   // ---------- Start ----------
   aufbauen();
   render();
+  if (Q) Q.geaendert = () => { listenLaden(); for (const id of [...S.offen.keys()]) listeOeffnen(id, true); };
   listenLaden();
   if (!USERSCRIPT) bassBefehl("status");
   videoAusAdresse();
