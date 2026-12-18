@@ -156,6 +156,8 @@
     "C-+"   #'text-scale-increase
     "C--"   #'text-scale-decrease
     "C-0"   #'saos-schrift-normal
+    "C-<wheel-up>"   #'mouse-wheel-text-scale   ; Strg+Mausrad = Zoom
+    "C-<wheel-down>" #'mouse-wheel-text-scale
     "C-ö"   #'other-window              ; ins andere Fenster
     "C-ä"   #'delete-other-windows      ; nur dieses Fenster behalten
     ;; Fenster: Alt+WASD = springen, +Shift = tauschen, +Strg = Größe
