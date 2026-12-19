@@ -4,17 +4,17 @@
 # Läuft EINMAL nach "Fedora 45 Everything → Minimal Install".
 # Danach startet Claude Code mit dem Start-Prompt und macht den Rest (Konfiguration).
 #
-# Läuft aus dem geklonten Repo hyperland-new (als normaler User, NICHT als root):
+# Läuft aus dem geklonten Repo saos-desktop (als normaler User, NICHT als root):
 #   sudo dnf install -y git gh && gh auth login
-#   gh repo clone Saos-EBB/hyperland-new ~/dev/hyperland-new
-#   bash ~/dev/hyperland-new/bootstrap.sh
+#   gh repo clone Saos-EBB/saos-desktop ~/dev/saos-desktop
+#   bash ~/dev/saos-desktop/bootstrap.sh
 #
 # Kann gefahrlos mehrfach laufen: was schon da ist, wird übersprungen.
 # Fehler brechen nicht ab, sie landen im Log und Claude Code kümmert sich darum.
 
 set -uo pipefail
 
-ZIEL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # das Repo selbst (~/dev/hyperland-new)
+ZIEL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # das Repo selbst (~/dev/saos-desktop)
 LOG="$ZIEL/bootstrap.log"
 FEHLT="$ZIEL/fehlende-pakete.txt"
 HYPR_COPR="sdegler/hyprland"   # war auf F44 gepflegt – auf F45 prüft das Script es unten
