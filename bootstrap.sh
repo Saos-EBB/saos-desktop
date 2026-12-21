@@ -19,7 +19,7 @@ LOG="$ZIEL/bootstrap.log"
 FEHLT="$ZIEL/fehlende-pakete.txt"
 HYPR_COPR="sdegler/hyprland"   # war auf F44 gepflegt – auf F45 prüft das Script es unten
 GITHUB_USER="Saos-EBB"
-REPOS=(agent-tile local-tile update.logs oskalizer Qwen-sandbox-setup)   # Live-Abhängigkeiten: Super+A, Meta+Q, Meta+X/C, Meta+O, Meta+V
+REPOS=()   # eigene Repos, die nach ~/dev geklont werden sollen (bei mir private Kachel-Abhängigkeiten, hier leer)
 
 # ---------- Ausgabe ----------------------------------------------------------
 mkdir -p "$ZIEL"

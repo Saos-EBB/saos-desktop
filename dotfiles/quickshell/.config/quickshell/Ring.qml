@@ -19,7 +19,6 @@ PanelWindow {
         { id: "kbd",    name: "KBD",    info: "Tastaturfarbe" },
         { id: "sys",    name: "SYS",    info: "Systemmonitor" },
         { id: "docker", name: "PODMAN", info: "Container" },
-        { id: "blackops", name: "BO",   info: "BlackOps (Wine)" },
     ]
     readonly property int n: kacheln.length
     readonly property var aktuell: kacheln[((wahl % n) + n) % n]
